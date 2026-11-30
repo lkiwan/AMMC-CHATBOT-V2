@@ -1,0 +1,40 @@
+# robots.txt for www.aivox.website
+#
+# The public pages (/, /companies, /company/*, /about, /contact, /privacy,
+# /conditions) are prerendered to static HTML by scripts/prerender.mjs and are
+# open to every crawler, so blocking AI crawlers would no longer hide anything.
+# What stays closed is the authenticated application and the API.
+
+# The app itself requires an account. Ad crawlers must be able to see the
+# public pages during review, and Mediapartners-Google reads /robots.txt.
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /app
+Disallow: /admin
+
+User-agent: Mediapartners-Google
+Allow: /
+
+User-agent: AdsBot-Google
+Allow: /
+
+User-agent: AdsBot-Google-Mobile
+Allow: /
+
+User-agent: Mediapartners-Google-Mobile-Swift
+Allow: /
+
+User-agent: AdsBot-Google-Extended
+Allow: /
+
+User-agent: Googlebot
+Allow: /
+
+User-agent: Googlebot-Image
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+Sitemap: https://www.aivox.website/sitemap.xml
