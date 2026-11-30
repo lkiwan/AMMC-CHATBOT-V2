@@ -1,0 +1,251 @@
+"""Le traducteur de nombres — du texte d'un tableau vers un nombre
+propre, en dirhams.
+
+Le problème : dans les rapports, un montant est un TEXTE écrit à la
+française, avec une unité quelque part : « 1 245,50 MDH »,
+« (250) », « 12,5 % »… La base, elle, veut un nombre, toujours dans
+la même unité : le dirham.
+
+Ce fichier fait trois travaux :
+1. detect_unit — trouver l'unité dans un texte et son multiplicateur
+   (MDH = millions -> x 1 000 000 ; milliers -> x 1 000 ; dirhams
+   -> x 1 ; les % sont à part).
+2. parse_number — lire un nombre au format français : l'espace ou
+   le point séparent les milliers, la virgule est le point décimal,
+   et entre parenthèses veut dire NÉGATIF en comptabilité.
+3. parse_value_with_unit — le tout ensemble : valeur + unité +
+   signe + un premier score de confiance, rendus dans une petite
+   fiche (ParsedValue) dont la propriété value_in_mad donne
+   directement le montant en dirhams.
+
+Un texte qui n'est pas un nombre (« N/A », « — », « néant »…)
+donne None : pas de nombre, jamais un zéro inventé.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Optional
+
+
+# ── Le registre des unités : chaque écriture -> (unité propre, multiplicateur) ─────────────────────────────────────────────────────────────
+
+# Maps variant → (canonical_unit, multiplier_to_MAD)
+# multiplier_to_MAD: multiply value by this to get MAD
+_UNIT_REGISTRY: dict[str, tuple[str, float]] = {
+    # MAD / DH
+    "mad":    ("MAD",   1.0),
+    "dh":     ("MAD",   1.0),
+    "dhs":    ("MAD",   1.0),
+    "dirham": ("MAD",   1.0),
+    "dirhams": ("MAD",  1.0),
+    # Thousands
+    "kdh":    ("KMAD",  1_000.0),
+    "kmad":   ("KMAD",  1_000.0),
+    "k mad":  ("KMAD",  1_000.0),
+    "k dh":   ("KMAD",  1_000.0),
+    "millier": ("KMAD", 1_000.0),
+    "milliers": ("KMAD",1_000.0),
+    "milliers de dirhams": ("KMAD", 1_000.0),
+    "milliers de mad": ("KMAD", 1_000.0),
+    "kmdh":   ("KMAD",  1_000.0),
+    "k.dh":   ("KMAD",  1_000.0),
+    # Millions
+    "mdh":    ("MMAD",  1_000_000.0),
+    "mmad":   ("MMAD",  1_000_000.0),
+    "m mad":  ("MMAD",  1_000_000.0),
+    "m dh":   ("MMAD",  1_000_000.0),
+    "m.dh":   ("MMAD",  1_000_000.0),
+    "mmdh":   ("MMAD",  1_000_000.0),
+    "million": ("MMAD", 1_000_000.0),
+    "millions": ("MMAD",1_000_000.0),
+    "millions de dirhams": ("MMAD", 1_000_000.0),
+    "millions de mad": ("MMAD",     1_000_000.0),
+    "millions mad": ("MMAD",        1_000_000.0),
+    "mio":    ("MMAD",  1_000_000.0),
+    "mio dh": ("MMAD",  1_000_000.0),
+    # Billions
+    "bmdh":   ("BMMAD", 1_000_000_000.0),
+    "milliard": ("BMMAD", 1_000_000_000.0),
+    "milliards": ("BMMAD",1_000_000_000.0),
+    "milliards de dirhams": ("BMMAD", 1_000_000_000.0),
+    "milliards de mad": ("BMMAD",     1_000_000_000.0),
+    "md":     ("BMMAD", 1_000_000_000.0),
+    # Percentages — not a MAD unit, handled separately
+    "%":      ("%",     1.0),
+    "pct":    ("%",     1.0),
+    "pc":     ("%",     1.0),
+}
+
+# Sorted by length descending for greedy matching
+_UNIT_PATTERNS = sorted(_UNIT_REGISTRY.keys(), key=len, reverse=True)
+
+
+@dataclass
+class ParsedValue:
+    raw_text: str
+    value: Optional[float]
+    unit: Optional[str]       # canonical unit (MMAD, KMAD, MAD, %)
+    multiplier: float         # to convert value → base MAD (1.0 if unit=MAD or %)
+    is_negative: bool
+    is_percentage: bool
+    confidence: float = 1.0
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def value_in_mad(self) -> Optional[float]:
+        if self.value is None or self.is_percentage:
+            return None
+        return self.value * self.multiplier
+
+
+def detect_unit(text: str) -> tuple[str | None, float]:
+    """Trouve l'unité dans un texte. Rend (unité propre, multiplicateur
+    vers le dirham), ou (None, 1.0) si aucune unité n'est trouvée.
+    Les unités sont essayées de la plus longue à la plus courte,
+    pour que « millions de dirhams » gagne sur « dirhams »."""
+    normalized = " ".join(text.lower().split())
+    for pat in _UNIT_PATTERNS:
+        if pat in normalized:
+            canonical, multiplier = _UNIT_REGISTRY[pat]
+            return canonical, multiplier
+    return None, 1.0
+
+
+def parse_number(text: str) -> Optional[float]:
+    """Lit un nombre écrit à la française et rend un nombre propre.
+
+    Exemples :
+      "1 245"        -> 1245.0
+      "1 245,50"     -> 1245.50
+      "1.245,50"     -> 1245.50
+      "1.245.500"    -> 1245500.0
+      "(125)"        -> -125.0   (parenthèses = négatif)
+      "-125"         -> -125.0
+      "N/A", "—"     -> None     (pas un nombre)
+    La difficulté : décider si le point et la virgule sont des
+    milliers ou des décimales. La fonction compte les points et
+    les virgules et applique la règle du format trouvé."""
+    if not text:
+        return None
+
+    original = text
+    text = text.strip()
+
+    # Reject non-numeric placeholders
+    _NULLISH = {"n/a", "na", "—", "-", "–", "néant", "nd", "ns", "/", "...", "nc", "non communiqué"}
+    if text.lower() in _NULLISH:
+        return None
+
+    # Strip surrounding whitespace and footnote markers (e.g. "1 245 (1)")
+    text = re.sub(r"\s*\([^)0-9-]+\)\s*$", "", text)   # remove "(note)" at end
+    text = re.sub(r"\*+\s*$", "", text)                  # remove trailing *
+    text = text.strip()
+
+    # Handle parenthetical negatives: "(1 245)" → -1245
+    negative_parens = False
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+        negative_parens = True
+
+    # Handle explicit minus
+    negative_sign = text.startswith("-")
+    if negative_sign:
+        text = text[1:].strip()
+
+    # Strip trailing unit text (MDH etc.)
+    text = re.sub(
+        r"(?i)\s*(milliards?|millions?|milliers?|mdh|mmad|kdh|kmad|mad|dh|%|pct|mio)\s*$",
+        "", text
+    ).strip()
+
+    if not text:
+        return None
+
+    # Now we have a bare number possibly with French formatting
+    # Determine thousands separator vs decimal separator:
+    # French: "1 245,50" or "1.245,50" (dot = thousands, comma = decimal)
+    # International: "1,245.50" (comma = thousands, dot = decimal)
+
+    # Count dots and commas
+    n_dots = text.count(".")
+    n_commas = text.count(",")
+
+    try:
+        if n_commas == 1 and n_dots == 0:
+            # "1 245,50" or "1245,50" — comma is decimal
+            text = text.replace(" ", "").replace(",", ".")
+        elif n_dots >= 1 and n_commas == 1:
+            # "1.245,50" or "1.245.500" with comma
+            # Comma is decimal, dots are thousands
+            text = text.replace(" ", "").replace(".", "").replace(",", ".")
+        elif n_dots >= 2 and n_commas == 0:
+            # "1.245.500" — dots are thousands
+            text = text.replace(" ", "").replace(".", "")
+        elif n_dots == 1 and n_commas == 0:
+            # "1245.50" — dot is decimal
+            text = text.replace(" ", "")
+        else:
+            # Spaces only as thousands separators, or no separator
+            text = text.replace(" ", "").replace(",", "")
+
+        value = float(text)
+    except ValueError:
+        return None
+
+    if negative_parens or negative_sign:
+        value = -abs(value)
+
+    return value
+
+
+def parse_unit(text: str) -> tuple[str | None, float]:
+    """Lit l'unité d'une cellule ou d'un en-tête (raccourci de detect_unit)."""
+    return detect_unit(text)
+
+
+def parse_value_with_unit(text: str, context_unit: str | None = None) -> ParsedValue:
+    """Le travail complet sur une cellule : valeur + unité + signe
+    + confiance, dans une fiche ParsedValue.
+
+    text : le texte brut de la cellule (ex. « 1 245,50 MDH »).
+    context_unit : l'unité annoncée par l'en-tête du tableau,
+    utilisée si la cellule elle-même n'en porte pas.
+    Confiance : 1.0 si valeur et unité sont claires ; 0.7 si
+    l'unité manque ; 0.0 si ce n'est pas un nombre."""
+    raw = text.strip()
+    is_negative = False
+    is_percentage = "%" in text or re.search(r"\bpct\b|\bpc\b", text, re.I) is not None
+
+    # Detect inline unit
+    unit, multiplier = detect_unit(raw)
+
+    # Fall back to context unit
+    if unit is None and context_unit:
+        cu = context_unit.lower().strip()
+        unit, multiplier = _UNIT_REGISTRY.get(cu, (context_unit, 1.0))
+
+    if is_percentage:
+        unit = "%"
+        multiplier = 1.0
+
+    value = parse_number(raw)
+    if value is not None and value < 0:
+        is_negative = True
+
+    # Confidence: higher if we found explicit unit or value is clean
+    confidence = 1.0
+    if value is None:
+        confidence = 0.0
+    elif unit is None:
+        confidence = 0.7
+
+    return ParsedValue(
+        raw_text=raw,
+        value=value,
+        unit=unit,
+        multiplier=multiplier,
+        is_negative=is_negative,
+        is_percentage=is_percentage,
+        confidence=confidence,
+    )
