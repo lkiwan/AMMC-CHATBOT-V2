@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ammc_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ammc_finance}
+      POSTGRES_USER: ${POSTGRES_USER:-ammc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ammc_secret}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ammc} -d ${POSTGRES_DB:-ammc_finance}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    container_name: ammc_app
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      DATABASE_URL: postgresql+psycopg2://ammc:ammc_secret@postgres:5432/ammc_finance
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./.chroma:/app/.chroma
+      - ./ammc_report_scraper/data:/app/ammc_report_scraper/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+    driver: local
