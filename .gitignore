@@ -1,0 +1,14 @@
+# Données locales — jamais sur GitHub
+*.pdf
+.chroma/
+data/*.csv
+!data/.gitkeep
+
+# Secrets
+.env
+
+# Logs et fichiers temporaires
+*.log
+__pycache__/
+*.pyc
+node_modules/
