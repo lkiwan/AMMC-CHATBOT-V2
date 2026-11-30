@@ -21,8 +21,8 @@ CHUNKS_DIR = DATA_DIR / "chunks"
 REPORTS_JSON = DATA_DIR / "reports.json"
 SCRAPER_META_JSON = DATA_DIR / "scraper_meta.json"
 INDEX_ERRORS_JSON = DATA_DIR / "index_errors.json"
-SCRAPER_MANIFEST = DATA_DIR / "manifests" / "reports_manifest.csv"
-SCRAPER_COMPANIES = DATA_DIR / "companies" / "companies.csv"
+SCRAPER_MANIFEST_CSV = DATA_DIR / "manifests" / "reports_manifest.csv"
+SCRAPER_COMPANIES_CSV = DATA_DIR / "companies" / "companies.csv"
 SCRAPER_REPORTS_DIR = DATA_DIR / "reports"
 
 # ── ChromaDB (base texte) ───────────────────────────────────────────────────
