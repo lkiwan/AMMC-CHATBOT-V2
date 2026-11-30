@@ -1,0 +1,40 @@
+# Bibliothèques Python du projet Chatbot AMMC.
+# Installation : pip install -r requirements.txt
+
+# ── Collecte (scraper/) ────────────────────────────────────────────────────
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+tenacity>=8.2.0
+tqdm>=4.66.0
+PyYAML>=6.0.1
+
+# ── Lecture et extraction (extraction/) ────────────────────────────────────
+pdfplumber
+pypdf
+PyMuPDF>=1.23.0
+pandas>=2.0.0
+
+# ── Base texte (ChromaDB) ───────────────────────────────────────────────────
+chromadb==1.5.9
+
+# ── Base chiffres (db/) ─────────────────────────────────────────────────────
+SQLAlchemy>=2.0.0
+psycopg2-binary
+alembic
+
+# ── Modèle de langage ───────────────────────────────────────────────────────
+openai==2.26.0
+
+# ── Serveur (api/) ──────────────────────────────────────────────────────────
+fastapi
+uvicorn[standard]
+cryptography
+pydantic>=2.0.0
+
+# ── Configuration ───────────────────────────────────────────────────────────
+python-dotenv
+
+# ── Tests (tests/) ──────────────────────────────────────────────────────────
+pytest>=8.0.0
+pytest-cov>=5.0.0
