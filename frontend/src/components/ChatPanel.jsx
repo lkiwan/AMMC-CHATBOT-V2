@@ -1,0 +1,602 @@
+// Le panneau de conversation : là où l'utilisateur pose ses questions.
+//
+// Il envoie la question (avec l'historique, les filtres société /
+// année / rapport, et le jeton du compte quand il y en a un) vers
+// /api/chat/stream et affiche la réponse MOT À MOT pendant qu'elle
+// arrive (SSE). Les sources s'affichent sous la réponse ; cliquer
+// une source ouvre le PDF à la bonne page dans la visionneuse.
+// Le compteur de quota restant vient du serveur — c'est lui qui
+// fait foi, pas le navigateur.
+
+import React, { useEffect, useRef, useState } from "react";
+import { deleteHistory, fetchHistory, fetchMe, sendChatStream, trackEvent } from "../api.js";
+import Markdown from "./Markdown.jsx";
+
+const LS_KEY       = "ammc-qa-history";
+const MAX_HISTORY  = 20;
+const DEMO_MSG_KEY   = "ae-demo-msgs";
+const DEMO_MSG_LIMIT = 5;
+
+function getDemoMsgsUsed() {
+  return parseInt(localStorage.getItem(DEMO_MSG_KEY) || "0", 10);
+}
+
+const SUGGESTIONS_DEFAULT = [
+  "Quel est le résultat net de l'exercice ?",
+  "Quels sont les principaux actionnaires ?",
+  "Quel est le total du bilan ?",
+  "Quelle est la stratégie de développement ?",
+];
+
+const SUGGESTIONS_BANK = [
+  "Quel est le produit net bancaire ?",
+  "Quels sont les principaux actionnaires ?",
+  "Quel est le coefficient d'exploitation ?",
+  "Quelles sont les perspectives de croissance ?",
+];
+
+function useAutoGrow() {
+  const ref = useRef(null);
+  const grow = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 160) + "px";
+  };
+  return [ref, grow];
+}
+
+function loadHistory() {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+export default function ChatPanel({ company, companyName, year, sector, onOpenSource, isDemo, userToken = "", pdfOpen, onTogglePdf }) {
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [textRef, grow] = useAutoGrow();
+  const bottomRef = useRef(null);
+  const streamIdxRef = useRef(null);
+  const [demoMsgsUsed, setDemoMsgsUsed] = useState(getDemoMsgsUsed);
+
+  // Server-side account quota (5 free messages/day, resets at midnight)
+  const isUser = !!userToken;
+  const [userQuota, setUserQuota] = useState(null);
+
+  // Persistent Q&A history — survives new sessions and company/year changes
+  const [qaHistory, setQaHistory] = useState(loadHistory);
+  const [showHistory, setShowHistory] = useState(false);
+  const [expandedIdx, setExpandedIdx] = useState(null);
+
+  const isBank = sector?.toLowerCase().includes("banque") || sector?.toLowerCase().includes("assur");
+  const suggestions = isBank ? SUGGESTIONS_BANK : SUGGESTIONS_DEFAULT;
+
+  // Persist history to localStorage whenever it changes
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify(qaHistory));
+    } catch {
+      // localStorage full or unavailable — fail silently
+    }
+  }, [qaHistory]);
+
+  // Signed-up users: quota + message history are authoritative on the server.
+  useEffect(() => {
+    if (!isUser) return;
+    let cancelled = false;
+    fetchMe()
+      .then((me) => { if (!cancelled) setUserQuota(me); })
+      .catch(() => {});
+    fetchHistory(200)
+      .then((res) => { if (!cancelled) setQaHistory(res.messages || []); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isUser, userToken]);
+
+  useEffect(() => {
+    setMessages([]);
+    setError(null);
+    setInput("");
+    // History intentionally NOT cleared here — persists across context switches
+  }, [company, year]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, busy]);
+
+  const newSession = () => {
+    setMessages([]);
+    setError(null);
+    setInput("");
+    // History intentionally NOT cleared — persists across sessions
+  };
+
+  const clearHistory = () => {
+    setQaHistory([]);
+    setShowHistory(false);
+    setExpandedIdx(null);
+    if (isUser) deleteHistory().catch(() => {});
+  };
+
+  const restoreConversation = (item) => {
+    const thread = item.thread?.length
+      ? item.thread.map((m) => ({ ...m, sources: m.sources || [] }))
+      : [
+          { role: "user",      content: item.question, sources: [] },
+          { role: "assistant", content: item.answer,   sources: [] },
+        ];
+    setMessages(thread);
+    setShowHistory(false);
+    setExpandedIdx(null);
+    setError(null);
+    setTimeout(() => {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+      textRef.current?.focus();
+    }, 50);
+  };
+
+  const submit = async (text) => {
+    const question = (text ?? input).trim();
+    if (!question || busy) return;
+    setInput("");
+    if (textRef.current) textRef.current.style.height = "auto";
+    setError(null);
+
+    const history = messages
+      .filter((m) => m.role !== "system")
+      .slice(-8)
+      .map(({ role, content }) => ({ role, content }));
+
+    // Demo guard — block if limit reached
+    if (isDemo) {
+      const used = getDemoMsgsUsed();
+      if (used >= DEMO_MSG_LIMIT) return;
+      const next = used + 1;
+      localStorage.setItem(DEMO_MSG_KEY, String(next));
+      setDemoMsgsUsed(next);
+      trackEvent("demo_message");
+      if (next >= DEMO_MSG_LIMIT) trackEvent("demo_exhausted");
+    }
+
+    // Account guard — the server also blocks, this keeps the UI instant
+    if (isUser && (!userQuota || userQuota.quota_left <= 0)) {
+      setError("Quota quotidien atteint (5 messages). Revenez demain.");
+      return;
+    }
+
+    setBusy(true);
+    setMessages((m) => {
+      const next = [...m, { role: "user", content: question }, { role: "assistant", content: "", sources: [] }];
+      streamIdxRef.current = next.length - 1;
+      return next;
+    });
+
+    let answerText = "";
+
+    try {
+      await sendChatStream(
+        question,
+        history,
+        { company: company || null, year: year ? String(year) : null, sector: sector || null },
+        {
+          onToken: (token) => {
+            answerText += token;
+            const idx = streamIdxRef.current;
+            setMessages((m) => {
+              const next = [...m];
+              next[idx] = { ...next[idx], content: next[idx].content + token };
+              return next;
+            });
+          },
+          onDone: ({ sources }) => {
+            const idx = streamIdxRef.current;
+            setMessages((m) => {
+              const next = [...m];
+              next[idx] = { ...next[idx], sources };
+              return next;
+            });
+            // Save Q&A pair + full thread to persistent history
+            const savedThread = [
+              ...history,
+              { role: "user",      content: question },
+              { role: "assistant", content: answerText },
+            ];
+            setQaHistory((h) => [
+              {
+                question,
+                answer: answerText,
+                companyName: companyName || null,
+                year: year ? String(year) : null,
+                timestamp: Date.now(),
+                thread: savedThread,
+              },
+              ...h,
+            ].slice(0, MAX_HISTORY));
+            if (isUser) {
+              setUserQuota((q) => (q ? { ...q, quota_left: Math.max(0, q.quota_left - 1) } : q));
+            }
+          },
+        }
+      );
+    } catch (err) {
+      if (err?.status === 402) {
+        setUserQuota((q) => (q ? { ...q, quota_left: 0 } : q));
+        setError("Quota quotidien atteint (5 messages). Revenez demain.");
+        setMessages((m) => m.filter((_, i) => i !== streamIdxRef.current));
+        return;
+      }
+      setError("Le modèle n'a pas répondu. Réessayez dans un instant.");
+      setMessages((m) => m.filter((_, i) => i !== streamIdxRef.current));
+      // The server already logs the question itself; this adds the client-side
+      // failure reason (rate limit, network drop) that the server can't see.
+      trackEvent("error", isDemo ? "demo" : isUser ? "user" : "admin", {
+        kind: "chat_failed",
+        error: err?.status ? `http_${err.status}` : (err?.message || "network"),
+        company: company || "",
+        year: year ? String(year) : "",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const scopeLabel = companyName
+    ? [companyName, year].filter(Boolean).join(" · ")
+    : "Tous les rapports";
+
+  return (
+    <div className="chat">
+      <div className="chat-head">
+        <div className="chat-head-left">
+          <img src="/logo.png" alt="AnnualEdge" className="chat-head-brand-logo" />
+          <div className="chat-context">
+            <span className="chat-context-scope">
+              {companyName || "Tous les rapports"}
+            </span>
+            {year && <span className="chat-context-year">{year}</span>}
+            {sector && <span className="chat-context-sector">{sector}</span>}
+          </div>
+        </div>
+        <div className="chat-head-right">
+          <button
+            className={`btn-pdf-toggle ${pdfOpen ? "active" : ""}`}
+            onClick={() => onTogglePdf?.()}
+            aria-pressed={pdfOpen}
+            title="Afficher / masquer la visionneuse PDF"
+          >
+            PDF
+          </button>
+          <span className="chat-online">
+            <span className="online-dot" />
+            En ligne
+          </span>
+          <button className="btn-new-session" onClick={newSession}>
+            <svg viewBox="0 0 16 16" fill="none" width="12" height="12">
+              <path d="M13.5 8A5.5 5.5 0 1 1 10.2 3.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+              <path d="M10.5 1.5v3h3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+            Nouvelle session
+          </button>
+        </div>
+      </div>
+
+      <div className="chat-body">
+        {messages.length === 0 && !busy && (
+          <div className="chat-welcome">
+            <div className="chat-welcome-icon">
+              <img src="/logo.png" alt="AnnualEdge" />
+            </div>
+            <h3 className="chat-welcome-title">
+              {companyName ? `Analyse — ${companyName}` : "Analyse multi-rapports"}
+            </h3>
+            <p className="chat-welcome-sub">
+              {companyName
+                ? `Posez une question sur les rapports de ${companyName}${year ? ` (${year})` : ""}.`
+                : "Posez une question sur l'ensemble des 70 entreprises indexées."}
+            </p>
+            <div className="suggestions">
+              {suggestions.map((s) => (
+                <button key={s} className="chip" onClick={() => submit(s)}>
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {messages.map((m, i) => (
+          <div key={i} className={`msg ${m.role}`}>
+            {m.role === "assistant" && (
+              <div className="msg-avatar">
+                <img src="/logo.png" alt="AE" className="msg-avatar-logo" />
+              </div>
+            )}
+            <div className="msg-content">
+              <div className="bubble">
+                {m.role === "assistant" ? (
+                  <Markdown>{m.content}</Markdown>
+                ) : (
+                  m.content
+                )}
+              </div>
+              {m.role === "assistant" && m.sources?.length > 0 && (
+                <div className="msg-sources">
+                  {m.sources.map((s, j) =>
+                    s?.url ? (
+                      <span key={j} className="source-wrap">
+                        <button
+                          className="source-tag"
+                          onClick={() => {
+                            onOpenSource(s);
+                            // A source click is the strongest signal that the
+                            // citation was actually followed, not just shown.
+                            trackEvent("pdf_open", isDemo ? "demo" : "admin", {
+                              report: s.label || "",
+                              page: s.page ?? 1,
+                              company: companyName || company || "",
+                              year: year ? String(year) : "",
+                            });
+                          }}
+                          title={`Ouvrir p.${s.page ?? 1} dans la visionneuse`}
+                        >
+                          {s.label}
+                        </button>
+                        <a
+                          className="source-ext"
+                          href={`${s.url}#page=${s.page ?? 1}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Ouvrir dans un nouvel onglet"
+                        >
+                          ↗
+                        </a>
+                      </span>
+                    ) : (
+                      <span key={j} className="source-tag">{s.label || s}</span>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+
+        {busy && !messages[streamIdxRef.current]?.content && (
+          <div className="msg assistant">
+            <div className="msg-avatar">
+              <span className="msg-avatar-initials">AE</span>
+            </div>
+            <div className="msg-content">
+              <div className="bubble typing">
+                <span /><span /><span />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {error && <p className="chat-error">{error}</p>}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Persistent Q&A history bar — survives new sessions */}
+      {qaHistory.length > 0 && (
+        <div className="chat-history-bar">
+          <div className="chat-history-header">
+            <button
+              className="chat-history-toggle"
+              onClick={() => { setShowHistory((v) => !v); setExpandedIdx(null); }}
+            >
+              <svg viewBox="0 0 16 16" fill="none" width="13" height="13">
+                <path d="M8 3v5l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.3"/>
+              </svg>
+              Historique
+              <span className="chat-history-count">{qaHistory.length}</span>
+              <svg
+                viewBox="0 0 16 16" fill="none" width="12" height="12"
+                style={{ transition: "transform .2s", transform: showHistory ? "rotate(180deg)" : "rotate(0deg)" }}
+              >
+                <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+            </button>
+            {showHistory && (
+              <button className="chat-history-clear" onClick={clearHistory} title="Effacer l'historique">
+                Effacer
+              </button>
+            )}
+          </div>
+
+          {showHistory && (
+            <div className="chat-history-list">
+              {qaHistory.map((item, i) => (
+                <div key={i} className={`chat-history-item${expandedIdx === i ? " expanded" : ""}`}>
+                  <div className="chat-history-item-row">
+                    <button
+                      className="chat-history-item-head"
+                      onClick={() => setExpandedIdx(expandedIdx === i ? null : i)}
+                    >
+                      <div className="chat-history-item-meta">
+                        {item.companyName && (
+                          <span className="chat-history-badge">{item.companyName}{item.year ? ` · ${item.year}` : ""}</span>
+                        )}
+                        <span className="chat-history-time">
+                          {new Date(item.timestamp).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
+                        </span>
+                      </div>
+                      <p className="chat-history-question">
+                        {item.question.length > 80 ? item.question.slice(0, 80) + "…" : item.question}
+                      </p>
+                      <svg
+                        viewBox="0 0 16 16" fill="none" width="11" height="11"
+                        className="chat-history-chevron"
+                        style={{ transform: expandedIdx === i ? "rotate(180deg)" : "rotate(0deg)" }}
+                      >
+                        <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                      </svg>
+                    </button>
+                    <button
+                      className="chat-history-delete"
+                      title="Supprimer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setQaHistory((h) => h.filter((_, idx) => idx !== i));
+                        if (expandedIdx === i) setExpandedIdx(null);
+                        else if (expandedIdx > i) setExpandedIdx(expandedIdx - 1);
+                      }}
+                    >
+                      <svg viewBox="0 0 16 16" fill="none" width="12" height="12">
+                        <path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                      </svg>
+                    </button>
+                  </div>
+
+                  {expandedIdx === i && (
+                    <div className="chat-history-item-body">
+                      <div className="chat-history-answer">
+                        <Markdown>{item.answer}</Markdown>
+                      </div>
+                      <div className="chat-history-actions">
+                        <button
+                          className="chat-history-continue"
+                          onClick={() => restoreConversation(item)}
+                        >
+                          <svg viewBox="0 0 16 16" fill="none" width="11" height="11">
+                            <path d="M2 8h10M8 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                          </svg>
+                          Continuer cette conversation
+                        </button>
+                        <button
+                          className="chat-history-reask"
+                          onClick={() => {
+                            setInput(item.question);
+                            if (textRef.current) {
+                              textRef.current.focus();
+                              setTimeout(grow, 0);
+                            }
+                          }}
+                        >
+                          Reposer seule →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {isUser && userQuota && userQuota.quota_left <= 0 ? (
+        <div className="demo-limit-wall">
+          <div className="demo-limit-left">
+            <svg viewBox="0 0 24 24" fill="none" width="18" height="18">
+              <circle cx="12" cy="13" r="8" stroke="currentColor" strokeWidth="1.5"/>
+              <path d="M12 9v3M10 6.5h4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+              <path d="M3.2 21l.8-.4M20.8 21l-.8-.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+            </svg>
+            <div className="demo-limit-text">
+              <p className="demo-limit-title">5/5 messages utilisés aujourd'hui</p>
+              <p className="demo-limit-sub">
+                Votre quota gratuit de <strong>5 messages par jour</strong> est atteint.
+                Il sera réinitialisé demain à minuit. Vous pouvez toujours
+                <strong> consulter les entreprises et les rapports PDF </strong>.
+              </p>
+            </div>
+          </div>
+          <div className="demo-limit-pills">
+            <span className="demo-pill allowed">Browse reports</span>
+            <span className="demo-pill allowed">View PDFs</span>
+            <span className="demo-pill blocked">Chat</span>
+          </div>
+        </div>
+      ) : isDemo && demoMsgsUsed >= DEMO_MSG_LIMIT ? (
+        <div className="demo-limit-wall">
+          <div className="demo-limit-left">
+            <svg viewBox="0 0 24 24" fill="none" width="18" height="18">
+              <rect x="3" y="11" width="18" height="11" rx="2" stroke="currentColor" strokeWidth="1.5"/>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+            </svg>
+            <div className="demo-limit-text">
+              <p className="demo-limit-title">Chat limit reached</p>
+              <p className="demo-limit-sub">
+                You can still <strong>browse companies and view PDF reports</strong> freely.
+                Contact the admin to unlock full chat access.
+              </p>
+            </div>
+          </div>
+          <div className="demo-limit-pills">
+            <span className="demo-pill allowed">
+              <svg viewBox="0 0 12 12" fill="none" width="10" height="10">
+                <path d="M2 6l3 3 5-5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+              Browse reports
+            </span>
+            <span className="demo-pill allowed">
+              <svg viewBox="0 0 12 12" fill="none" width="10" height="10">
+                <path d="M2 6l3 3 5-5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+              View PDFs
+            </span>
+            <span className="demo-pill blocked">
+              <svg viewBox="0 0 12 12" fill="none" width="10" height="10">
+                <rect x="2" y="5.5" width="8" height="5" rx="1" stroke="currentColor" strokeWidth="1.2"/>
+                <path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round"/>
+              </svg>
+              Chat
+            </span>
+          </div>
+        </div>
+      ) : (
+        <>
+<div className="chat-composer">
+            <textarea
+              ref={textRef}
+              rows={1}
+              value={input}
+              placeholder={`Question sur ${companyName || "tous les rapports"}…`}
+              onInput={grow}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+            />
+            <button
+              className="btn-send"
+              disabled={busy || !input.trim()}
+              onClick={() => submit()}
+              aria-label="Envoyer"
+            >
+              <svg viewBox="0 0 20 20" fill="none" width="18" height="18">
+                <path d="M17 10L3 3l3 7-3 7 14-7z" fill="currentColor"/>
+              </svg>
+            </button>
+          </div>
+          {isUser && userQuota && (
+            <p className="chat-hint demo-hint">
+              Compte · {userQuota.quota_left}/{userQuota.quota_day} messages restants aujourd'hui · reset à minuit
+            </p>
+          )}
+          {isDemo && (
+            <p className="chat-hint demo-hint">
+              Demo · {DEMO_MSG_LIMIT - demoMsgsUsed} message{DEMO_MSG_LIMIT - demoMsgsUsed > 1 ? "s" : ""} remaining
+            </p>
+          )}
+          {!isDemo && !isUser && (
+            <p className="chat-hint">Entrée pour envoyer · Maj+Entrée pour nouvelle ligne</p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
