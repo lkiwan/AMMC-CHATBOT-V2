@@ -1,0 +1,19 @@
+{
+  "siteName": "AnnualEdge",
+  "tagline": "Analyse des rapports annuels des sociétés cotées à la Bourse de Casablanca",
+  "legalEntityName": "auto-entrepreneur",
+  "operatorName": "Omar Arhoune",
+  "contactEmail": "contact@aivox.website",
+  "postalAddress": "Casablanca",
+  "country": "Maroc",
+  "hostingProvider": "Vercel Inc",
+  "hostingRegion": "Etats-Unis",
+  "updatedDate": "3 octobre 2026",
+  "todo": [
+    "FAIT : identite - Omar Arhoune, auto-entrepreneur",
+    "FAIT : contactEmail - contact@aivox.website (redirection Namecheap verifiee le 2026-10-03)",
+    "FAIT : localisation - Casablanca, Maroc",
+    "OPTIONNEL : ajouter le numero de carte entrepreneur dans legalEntityName",
+    "OPTIONNEL : ajouter l'adresse postale complete plutot que seulement la ville"
+  ]
+}
