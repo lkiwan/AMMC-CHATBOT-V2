@@ -1,7 +1,7 @@
 """L'extraction du TEXTE — transformer un PDF en morceaux cherchables.
 
 Pour chaque rapport PDF, ce fichier produit deux choses :
-1. Un fichier CSV par rapport (dans data/extracted/) : les TABLEAUX
+1. Un fichier CSV par rapport (dans data/raw/) : les TABLEAUX
    du rapport, ligne par ligne — c'est la matière de l'étape 5
    (les chiffres).
 2. Un fichier JSON de MORCEAUX (dans data/chunks/) : le texte de
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pdfplumber
 
-from config import CHUNKS_DIR, CHUNK_OVERLAP, CHUNK_SIZE, EXTRACTED_DIR
+from config import CHUNKS_DIR, CHUNK_OVERLAP, CHUNK_SIZE, RAW_DIR
 
 # Un tableau gardé fait au maximum 12 colonnes dans le CSV
 MAX_COLS = 12
@@ -123,16 +123,16 @@ def extract(pdf: Path, stem: str | None = None) -> dict:
     3. les lignes des tableaux partent dans les lignes du CSV ;
     4. le texte de la page + ses tableaux en texte sont découpés
        en morceaux, chacun avec son numéro de page ;
-    5. écrire le CSV (data/extracted/<rapport>/<rapport>.csv) et
+    5. écrire le CSV (data/raw/<rapport>/<rapport>.csv) et
        le JSON des morceaux (data/chunks/<rapport>.json).
     Rend un petit bilan : nombre de pages, de lignes, de morceaux."""
     if not pdf.exists():
         raise FileNotFoundError(f"PDF introuvable : {pdf}")
 
     stem = stem or sanitize_stem(pdf.name)
-    EXTRACTED_DIR.mkdir(parents=True, exist_ok=True)
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
     CHUNKS_DIR.mkdir(parents=True, exist_ok=True)
-    out_dir = EXTRACTED_DIR / stem
+    out_dir = RAW_DIR / stem
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_path = out_dir / f"{stem}.csv"
     chunks_path = CHUNKS_DIR / f"{stem}.json"
