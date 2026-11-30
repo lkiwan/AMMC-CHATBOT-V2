@@ -70,13 +70,22 @@ class VectorRetriever:
         """Lance la recherche par le sens et rend les passages
         normalisés. Filtres optionnels : société, année, secteur."""
         try:
-            from api.chat import retrieve as _retrieve
+            # Correction V2 (voir api/chat.py) : la vraie retrieve()
+            # prend la collection en premier et le nombre de
+            # résultats en « k » — l'ancien adaptateur l'appelait
+            # avec une autre signature, ce qui faisait échouer la
+            # branche vecteur en silence (erreur capturée plus bas).
+            from api.chat import load_store, retrieve as _retrieve
+            collection = load_store()
+            if collection is None:
+                return VectorResult(chunks=[], query=question, error="Index introuvable")
             raw_results = _retrieve(
+                collection,
                 question,
+                k=top_k,
                 company=company,
                 year=str(year) if year else None,
                 sector=sector,
-                top_k=top_k,
             )
             chunks = self._normalize(raw_results)
             return VectorResult(chunks=chunks, query=question)
