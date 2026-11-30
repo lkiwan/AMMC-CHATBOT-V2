@@ -1,0 +1,262 @@
+"""L'analyseur de tableaux — comprendre la structure d'un tableau
+et en sortir les triplets (indicateur, année, valeur).
+
+pdfplumber donne un tableau comme une simple grille de textes.
+Ce fichier lui donne un sens, en 4 étapes (analyze_table) :
+1. Trouver la ligne d'en-tête : celle qui contient les ANNÉES.
+   Chaque colonne d'année est notée (colonne 2 = 2023, etc.).
+2. Trouver l'UNITÉ du tableau, dans l'en-tête ou les premières
+   lignes (« en millions de dirhams ») — elle vaut pour toutes
+   les cellules qui n'en portent pas.
+3. Deviner l'ÉTAT du tableau (résultat, bilan, flux) grâce au
+   dictionnaire (vocabulary.detect_statement_type).
+4. Lire les lignes : le libellé de la première colonne est traduit
+   en nom unique (vocabulary), chaque cellule d'année est lue par
+   le traducteur de nombres (normalizer) — les cellules vides ou
+   non numériques sont sautées.
+
+Chaque valeur reconnue devient une MetricCell : indicateur, année,
+valeur lue, valeur convertie, et la PAGE du rapport — la source
+reste traçable jusqu'au bout.
+
+Cas tordu géré : les lignes « écrasées » où pdfplumber met le
+libellé ET les valeurs dans la même cellule — _split_collapsed_row
+les sépare en pêchant les nombres à la fin du texte.
+
+Le résultat porte aussi un premier score de confiance du tableau :
+années trouvées (+0,4), nombre d'indicateurs reconnus (jusqu'à
++0,6), unité trouvée (+0,1), plafonné à 1.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Optional
+
+from .normalizer import detect_unit, parse_value_with_unit, ParsedValue
+from .vocabulary import (
+    detect_statement_type, normalize_metric_name, classify_metric
+)
+
+
+@dataclass
+class MetricCell:
+    metric_name: str
+    normalized_name: str
+    metric_category: str
+    statement_type: str
+    year: int
+    raw_value: str
+    parsed: ParsedValue
+    page: int
+    col_index: int
+    row_index: int
+
+
+@dataclass
+class TableAnalysisResult:
+    statement_type: Optional[str]
+    unit: Optional[str]
+    multiplier: float
+    metrics: list[MetricCell] = field(default_factory=list)
+    year_columns: dict[int, int] = field(default_factory=dict)  # col_idx → year
+    confidence: float = 0.5
+
+    @property
+    def years_found(self) -> list[int]:
+        return sorted(set(m.year for m in self.metrics), reverse=True)
+
+
+_YEAR_RE = re.compile(r"\b(20\d{2}|19\d{2})\b")
+_SHORT_YEAR_RE = re.compile(r"31[-/ ](?:déc|dec|12)[-/ ](\d{2})\b", re.I)
+_MIN_ROWS_FOR_FINANCIAL = 3
+
+_NUMBER_AT_END_RE = re.compile(
+    r"(?<![\d,])(?:\(\s*-?\d{1,3}(?:[ \u00a0\u202f]\d{3})*(?:,\d+)?\s*\)"
+    r"|-?\d{1,3}(?:[ \u00a0\u202f]\d{3})*(?:,\d+)?"
+    r"|-?\d+(?:,\d+)?)\s*$"
+)
+
+
+def _split_collapsed_row(
+    row: list[str | None], n_values: int
+) -> tuple[str, list[str]] | None:
+    """Sépare une ligne « écrasée » : libellé et valeurs mélangés
+    dans la première cellule. On pêche les nombres à la fin du
+    texte, un par un, en remontant ; ce qui reste est le libellé."""
+    if not row or len(row) < 2:
+        return None
+    first = _clean_cell(row[0])
+    if not first or any(_clean_cell(c) for c in row[1:]):
+        return None
+
+    remaining = first
+    values: list[str] = []
+    for _ in range(n_values):
+        match = _NUMBER_AT_END_RE.search(remaining)
+        if not match:
+            return None
+        values.insert(0, match.group(0).strip())
+        remaining = remaining[: match.start()].rstrip()
+
+    label = remaining.strip()
+    if len(label) < 2 or not values:
+        return None
+    return label, values
+
+
+def _extract_years_from_headers(row: list[str]) -> dict[int, int]:
+    """Return {column_index: year} for columns containing a year."""
+    result: dict[int, int] = {}
+    for i, cell in enumerate(row):
+        text = str(cell or "")
+        m = _YEAR_RE.search(text)
+        if m:
+            result[i] = int(m.group(1))
+            continue
+        m = _SHORT_YEAR_RE.search(text)
+        if m:
+            result[i] = 2000 + int(m.group(1))
+    return result
+
+
+def _clean_cell(cell: str | None) -> str:
+    if cell is None:
+        return ""
+    return " ".join(str(cell).split()).strip()
+
+
+def analyze_table(
+    rows: list[list[str | None]],
+    page: int,
+    context_unit: str | None = None,
+) -> TableAnalysisResult:
+    """Analyse un tableau et en extrait les indicateurs.
+
+    rows : la grille de textes rendue par pdfplumber.
+    page : le numéro de la page du rapport (pour la traçabilité).
+    context_unit : l'unité déjà détectée autour du tableau, si on
+    en a une (titre de page ou de section)."""
+    if not rows or len(rows) < _MIN_ROWS_FOR_FINANCIAL:
+        return TableAnalysisResult(statement_type=None, unit=None, multiplier=1.0)
+
+    # Step 1: Find header rows (containing years)
+    year_cols: dict[int, int] = {}
+    header_row_idx = -1
+    for i, row in enumerate(rows[:5]):  # look only in first 5 rows
+        cleaned = [_clean_cell(c) for c in row]
+        detected = _extract_years_from_headers(cleaned)
+        if detected:
+            year_cols = detected
+            header_row_idx = i
+            break
+
+    if not year_cols:
+        return TableAnalysisResult(statement_type=None, unit=None, multiplier=1.0)
+
+    # Step 2: Detect unit from header row or table title
+    table_unit = context_unit
+    table_multiplier = 1.0
+    if header_row_idx >= 0:
+        header_text = " ".join(_clean_cell(c) for c in rows[header_row_idx])
+        detected_unit, detected_mult = detect_unit(header_text)
+        if detected_unit:
+            table_unit = detected_unit
+            table_multiplier = detected_mult
+    # Also scan first 2 rows for unit
+    if table_unit is None:
+        for row in rows[:3]:
+            row_text = " ".join(_clean_cell(c) for c in row)
+            u, m = detect_unit(row_text)
+            if u:
+                table_unit = u
+                table_multiplier = m
+                break
+
+    # Step 3: Collect row labels and detect statement type
+    label_col = 0  # assume first column is label
+    all_labels = [_clean_cell(rows[i][label_col]) for i in range(len(rows))
+                  if rows[i] and _clean_cell(rows[i][label_col])]
+
+    stmt_type = detect_statement_type(all_labels)
+
+    # Step 4: Extract metric rows
+    metrics: list[MetricCell] = []
+    data_rows = rows[header_row_idx + 1:] if header_row_idx >= 0 else rows
+
+    for row_i, row in enumerate(data_rows):
+        if not row:
+            continue
+
+        if year_cols:
+            split = _split_collapsed_row(row, len(year_cols))
+            if split is not None:
+                label, values = split
+                expanded = [""] * max(len(row), max(year_cols) + 1)
+                expanded[0] = label
+                for value, col_i in zip(values, sorted(year_cols)):
+                    expanded[col_i] = value
+                row = expanded
+
+        label = _clean_cell(row[label_col]) if len(row) > label_col else ""
+        if not label or len(label) < 2:
+            continue
+
+        norm_name = normalize_metric_name(label)
+        if norm_name is None:
+            continue
+
+        cat, stmt = classify_metric(norm_name)
+        if stmt_type and stmt != stmt_type and stmt not in ("other",):
+            # Allow override if statement type not yet determined
+            pass
+
+        for col_i, year in year_cols.items():
+            if col_i >= len(row):
+                continue
+            raw_val = _clean_cell(row[col_i])
+            if not raw_val:
+                continue
+
+            pv = parse_value_with_unit(raw_val, context_unit=table_unit)
+            if pv.value is None:
+                continue
+
+            # Override unit/multiplier from table context
+            if pv.unit is None and table_unit:
+                pv.unit = table_unit
+                pv.multiplier = table_multiplier
+            elif pv.unit == table_unit:
+                pv.multiplier = table_multiplier
+
+            metrics.append(MetricCell(
+                metric_name=label,
+                normalized_name=norm_name,
+                metric_category=cat,
+                statement_type=stmt,
+                year=year,
+                raw_value=raw_val,
+                parsed=pv,
+                page=page,
+                col_index=col_i,
+                row_index=header_row_idx + 1 + row_i,
+            ))
+
+    # Confidence: based on how many metrics found and whether years were detected
+    confidence = 0.0
+    if year_cols:
+        confidence += 0.4
+    if metrics:
+        confidence += min(0.6, len(metrics) * 0.05)
+    if table_unit:
+        confidence += 0.1
+    confidence = min(1.0, confidence)
+
+    return TableAnalysisResult(
+        statement_type=stmt_type,
+        unit=table_unit,
+        multiplier=table_multiplier,
+        metrics=metrics,
+        year_columns=year_cols,
+        confidence=confidence,
+    )
