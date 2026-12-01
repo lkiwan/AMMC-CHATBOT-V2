@@ -14,6 +14,9 @@ pdfplumber
 pypdf
 PyMuPDF>=1.23.0
 pandas>=2.0.0
+# OCR des pages scannées (étape 10) — le programme Tesseract lui-même
+# s'installe à part, ce paquet ne fait que lui parler.
+pytesseract
 
 # ── Base texte (ChromaDB) ───────────────────────────────────────────────────
 chromadb==1.5.9

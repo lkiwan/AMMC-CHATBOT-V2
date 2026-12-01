@@ -14,6 +14,13 @@ et le morceau suivant recule de 50 mots (CHUNK_OVERLAP).
 
 Bibliothèque : pdfplumber — il ouvre le PDF et sait sortir,
 page par page, le texte ET les tableaux séparément.
+
+AJOUT ÉTAPE 10 (OCR) : une page presque sans texte natif
+(moins de 50 caractères) est une page SCANNÉE — une image.
+Pour celle-là seulement, on demande à l'OCR de la lire
+(extraction/ocr.py) et ses morceaux portent la marque
+"ocr": true. Les tableaux du CSV restent natifs : les
+chiffres structurés ne viennent jamais de l'OCR.
 """
 import csv
 import json
@@ -24,6 +31,7 @@ from pathlib import Path
 import pdfplumber
 
 from config import CHUNKS_DIR, CHUNK_OVERLAP, CHUNK_SIZE, RAW_DIR
+from extraction.ocr import MIN_TEXT_CHARS, LecteurOcr
 
 # Un tableau gardé fait au maximum 12 colonnes dans le CSV
 MAX_COLS = 12
@@ -142,10 +150,25 @@ def extract(pdf: Path, stem: str | None = None) -> dict:
     csv_rows = []
     chunks: list[dict] = []
     chunk_id = 0
+    # Le lecteur OCR ne s'ouvre qu'à la première page scannée.
+    lecteur_ocr: LecteurOcr | None = None
+    pages_ocr = 0
 
     with pdfplumber.open(pdf) as p:
         for page_idx, page in enumerate(p.pages, start=1):
             text = page.extract_text() or ""
+            from_ocr = False
+            if len(text.strip()) < MIN_TEXT_CHARS:
+                # Page scannée : presque aucun texte natif.
+                # Secours OCR (étape 10) — s'il ne donne rien,
+                # la page reste traitée comme avant.
+                if lecteur_ocr is None:
+                    lecteur_ocr = LecteurOcr(pdf)
+                ocr_text = lecteur_ocr.text_of_page(page_idx)
+                if ocr_text:
+                    text = ocr_text
+                    from_ocr = True
+                    pages_ocr += 1
             tables = extract_tables(page, page_idx)
 
             for t_idx, rows in enumerate(tables, start=1):
@@ -159,16 +182,22 @@ def extract(pdf: Path, stem: str | None = None) -> dict:
                 body += "\n\n" + markdown_table(rows, page_idx, t_idx)
 
             for piece in chunk_text(body, CHUNK_SIZE, CHUNK_OVERLAP):
-                chunks.append(
-                    {
-                        "id": chunk_id,
-                        "page": page_idx,
-                        "report": stem,
-                        "text": piece,
-                        "source": pdf.name,
-                    }
-                )
+                morceau = {
+                    "id": chunk_id,
+                    "page": page_idx,
+                    "report": stem,
+                    "text": piece,
+                    "source": pdf.name,
+                }
+                if from_ocr:
+                    # La marque de provenance : ce texte vient
+                    # d'une image lue par OCR, pas du PDF lui-même.
+                    morceau["ocr"] = True
+                chunks.append(morceau)
                 chunk_id += 1
+
+    if lecteur_ocr is not None:
+        lecteur_ocr.close()
 
     with csv_path.open("w", encoding="utf-8", newline="") as f:
         header = ["page", "tableau", "ligne"] + [f"col{i}" for i in range(1, MAX_COLS + 1)]
@@ -181,6 +210,8 @@ def extract(pdf: Path, stem: str | None = None) -> dict:
 
     print(f"  CSV    -> {csv_path} ({len(csv_rows)} lignes)")
     print(f"  Chunks -> {chunks_path} ({len(chunks)} morceaux)")
+    if pages_ocr:
+        print(f"  OCR    -> {pages_ocr} page(s) scannée(s) lue(s) par OCR")
 
     return {
         "stem": stem,
@@ -188,6 +219,7 @@ def extract(pdf: Path, stem: str | None = None) -> dict:
         "pages": len(pdfplumber.open(pdf).pages),
         "csv_rows": len(csv_rows),
         "chunks": len(chunks),
+        "pages_ocr": pages_ocr,
         "added": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
