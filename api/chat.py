@@ -403,7 +403,7 @@ def answer_stream(
 ):
     collection = load_store()
     if collection is None:
-        yield ("Index introuvable. Lancez d'abord : python ingest_scraped.py", [])
+        yield ("Index introuvable. Lancez d'abord : python main.py index", [])
         return
 
     effective_year = _resolve_year(question, year)
@@ -446,7 +446,7 @@ def answer_stream_tokens(
     direct » sur le site."""
     collection = load_store()
     if collection is None:
-        yield ("Index introuvable. Lancez d'abord : python ingest_scraped.py", [])
+        yield ("Index introuvable. Lancez d'abord : python main.py index", [])
         return
 
     effective_year = _resolve_year(question, year)
