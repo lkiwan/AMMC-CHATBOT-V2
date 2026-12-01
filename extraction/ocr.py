@@ -51,7 +51,7 @@ def _prepare_tesseract() -> bool:
 
     Deux choses à retrouver :
     1. le programme tesseract.exe (dans le PATH, ou dans son
-       dossier habituel C:\Program Files\Tesseract-OCR\) ;
+       dossier habituel sous Program Files) ;
     2. les données de langue française : si le dossier
        data/tessdata/ du projet contient fra.traineddata et que
        rien n'est déjà réglé, on pointe TESSDATA_PREFIX dessus.
