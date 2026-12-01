@@ -40,10 +40,18 @@ MIN_TEXT_CHARS = 50
 OUTPUT_CSV = Path("data/pdf_images_report.csv")
 
 
-def count_pdf(path: Path) -> dict:
+def count_pdf(path: Path, base: Path | None = None) -> dict:
     """Compte pages, images et texte d'UN rapport."""
+    # Tous les rapports s'appellent annual_report.pdf : l'identité
+    # est dans le chemin (SECTEUR/SOCIETE/ANNEE), on le garde donc
+    # en entier, relatif au dossier de départ quand c'est possible.
+    try:
+        chemin = str(path.relative_to(base)) if base else str(path)
+    except ValueError:
+        chemin = str(path)
     row = {
         "rapport": path.stem,
+        "chemin": chemin,
         "pages": 0,
         "images": 0,
         "pages_scannees": 0,
@@ -78,31 +86,33 @@ def count_pdf(path: Path) -> dict:
     return row
 
 
-def collect_pdfs(targets: list[str]) -> list[Path]:
-    """Les PDF à compter : ceux donnés, ou tout le dossier des rapports."""
+def collect_pdfs(targets: list[str]) -> tuple[list[Path], Path | None]:
+    """Les PDF à compter, + le dossier de base pour les chemins relatifs."""
     if not targets:
-        return sorted(SCRAPER_REPORTS_DIR.rglob("*.pdf"))
+        return sorted(SCRAPER_REPORTS_DIR.rglob("*.pdf")), SCRAPER_REPORTS_DIR
     pdfs: list[Path] = []
+    base: Path | None = None
     for t in targets:
         p = Path(t)
         if p.is_dir():
+            base = p
             pdfs.extend(sorted(p.rglob("*.pdf")))
         elif p.suffix.lower() == ".pdf":
             pdfs.append(p)
-    return pdfs
+    return pdfs, base
 
 
 def main() -> None:
-    pdfs = collect_pdfs(sys.argv[1:])
+    pdfs, base = collect_pdfs(sys.argv[1:])
     if not pdfs:
         print("Aucun PDF trouvé. Donne un chemin de fichier ou de dossier.")
         return
 
-    rows = [count_pdf(p) for p in pdfs]
+    rows = [count_pdf(p, base) for p in pdfs]
 
-    print(f"{'rapport':45s} {'pages':>5} {'images':>6} {'scannées':>8} {'%scan':>6}  verdict")
+    print(f"{'chemin':60s} {'pages':>5} {'images':>6} {'scannées':>8} {'%scan':>6}  verdict")
     for r in rows:
-        print(f"{r['rapport'][:45]:45s} {r['pages']:>5} {r['images']:>6} "
+        print(f"{r['chemin'][:60]:60s} {r['pages']:>5} {r['images']:>6} "
               f"{r['pages_scannees']:>8} {r['pct_scan']:>5}%  {r['verdict']}")
 
     total_pages = sum(r["pages"] for r in rows)
