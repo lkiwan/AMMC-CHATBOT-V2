@@ -50,19 +50,21 @@ def count_pdf(path: Path) -> dict:
         "pct_scan": 0.0,
         "verdict": "",
     }
+    # Un rapport abîmé ne doit jamais arrêter le comptage des
+    # autres : toute erreur, à l'ouverture OU pendant la lecture
+    # des pages, donne un verdict ILLISIBLE pour ce fichier seul.
     try:
         doc = fitz.open(path)
+        scanned = 0
+        for page in doc:
+            row["pages"] += 1
+            row["images"] += len(page.get_images())
+            if len(page.get_text().strip()) < MIN_TEXT_CHARS:
+                scanned += 1
+        doc.close()
     except Exception:
         row["verdict"] = "ILLISIBLE"
         return row
-
-    scanned = 0
-    for page in doc:
-        row["pages"] += 1
-        row["images"] += len(page.get_images())
-        if len(page.get_text().strip()) < MIN_TEXT_CHARS:
-            scanned += 1
-    doc.close()
 
     row["pages_scannees"] = scanned
     if row["pages"]:
