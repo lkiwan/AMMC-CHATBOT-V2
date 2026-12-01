@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node ../scripts/prerender.mjs",
-    "prerender": "node ../scripts/prerender.mjs",
+    "build": "vite build && node ./prerender.mjs",
+    "prerender": "node ./prerender.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
