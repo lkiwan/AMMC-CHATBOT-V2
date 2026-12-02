@@ -89,8 +89,19 @@ def persist_result(db, report: Report, result: ExtractionResult) -> None:
         ))
 
     # ── Structured statements ─────────────────────────────────────────────────
+    # Le schéma impose UN état par rapport (report_id unique dans
+    # income_statements, balance_sheets et cash_flows) : on ne persiste
+    # que l'état de l'année du rapport lui-même. L'année comparative
+    # (N-1, présente dans les tableaux) aura son propre état quand le
+    # rapport de cette année-là sera traité ; ses chiffres restent de
+    # toute façon conservés dans financial_metrics, qui accepte toutes
+    # les années. Sans ce filtre, l'insertion du 2e état violait la
+    # contrainte d'unicité et faisait tout échouer (constaté le
+    # 2026-12-02 sur COSUMAR 2021 : états 2021 + 2020 pour un rapport).
     for key, stmt in result.statements.items():
         year = stmt.year
+        if year != report.year:
+            continue
         f    = stmt.fields
 
         if stmt.statement_type == "income_statement":
