@@ -2,6 +2,12 @@
 # la liste des sociétés du scraper et crée les lignes companies
 # et reports dans PostgreSQL. Adaptation V2 : les constantes de
 # config portent leurs noms V2 (SCRAPER_MANIFEST_CSV…).
+# Format réel des CSV du scraper (vérifié le 2026-12-02) : les
+# colonnes s'appellent company_name, company_id, file_name et
+# local_path — les lectures ci-dessous utilisent ces noms-là,
+# avec repli sur les anciens noms. Le chemin du PDF est
+# reconstruit sous data/reports/ à partir de local_path, car
+# local_path pointe vers l'ancien projet.
 
 """
 Populate companies and reports tables from the AMMC scraper manifest CSV.
@@ -24,7 +30,7 @@ from pathlib import Path
 # Ensure project root is on path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from config import PDFS_DIR, SCRAPER_COMPANIES_CSV, SCRAPER_MANIFEST_CSV
+from config import PDFS_DIR, SCRAPER_COMPANIES_CSV, SCRAPER_MANIFEST_CSV, SCRAPER_REPORTS_DIR
 from db.models import Company, Report
 from db.session import get_db, check_connection
 
@@ -50,6 +56,24 @@ def file_hash(path: Path) -> str:
     return sha.hexdigest()
 
 
+def pdf_path_from_manifest(row: dict, norm: str, year: int) -> Path:
+    """Reconstruit le chemin V2 du PDF à partir du local_path du manifeste.
+
+    local_path pointe vers l'ancien projet (…/data/reports/SECTEUR/
+    SOCIÉTÉ/ANNÉE/annual_report.pdf) : on garde la partie située
+    après « reports » et on la rattache à SCRAPER_REPORTS_DIR (V2).
+    Repli : l'ancien nom canonique dans PDFS_DIR.
+    """
+    local_path = (row.get("local_path") or "").strip()
+    if local_path:
+        parts = [p for p in re.split(r"[\\/]+", local_path) if p]
+        if "reports" in parts:
+            rel = parts[parts.index("reports") + 1:]
+            if rel:
+                return SCRAPER_REPORTS_DIR.joinpath(*rel)
+    return PDFS_DIR / f"{norm}_{year}.pdf"
+
+
 def load_companies_csv() -> dict[str, dict]:
     """Load ammc companies.csv → {name: {sector, ammc_id, ammc_url}}."""
     if not SCRAPER_COMPANIES_CSV.exists():
@@ -59,12 +83,12 @@ def load_companies_csv() -> dict[str, dict]:
     with open(SCRAPER_COMPANIES_CSV, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            name = row.get("name", row.get("company", "")).strip()
+            name = row.get("company_name", row.get("name", row.get("company", ""))).strip()
             if name:
                 companies[name] = {
                     "sector":   row.get("sector", "").strip() or None,
-                    "ammc_id":  row.get("id", row.get("ammc_id", "")).strip() or None,
-                    "ammc_url": row.get("url", row.get("ammc_url", "")).strip() or None,
+                    "ammc_id":  row.get("company_id", row.get("id", row.get("ammc_id", ""))).strip() or None,
+                    "ammc_url": row.get("ammc_url", row.get("url", "")).strip() or None,
                 }
     logger.info("Loaded %d companies from CSV", len(companies))
     return companies
@@ -101,8 +125,14 @@ def populate(dry_run: bool = False) -> None:
 
     with get_db() as db:
         for row in rows:
-            raw_name = row.get("company", row.get("name", "")).strip()
+            raw_name = row.get("company_name", row.get("company", row.get("name", ""))).strip()
             if not raw_name:
+                continue
+
+            # Seuls les rapports réellement téléchargés entrent en base
+            status = (row.get("download_status") or "").strip()
+            if status and status not in ("downloaded", "skipped"):
+                n_skipped += 1
                 continue
 
             norm = normalize_name(raw_name)
@@ -139,11 +169,11 @@ def populate(dry_run: bool = False) -> None:
                 n_skipped += 1
                 continue
 
-            pdf_filename_scraped = row.get("filename", row.get("pdf_filename", "")).strip()
+            pdf_filename_scraped = row.get("file_name", row.get("filename", row.get("pdf_filename", ""))).strip()
             # Canonical filename used after ingest_scraped.py copy
             canonical_filename   = f"{norm}_{year}.pdf"
-            pdf_path_obj         = PDFS_DIR / canonical_filename
-            source_url           = row.get("url", row.get("source_url", "")).strip() or None
+            pdf_path_obj         = pdf_path_from_manifest(row, norm, year)
+            source_url           = row.get("source_url", row.get("url", "")).strip() or None
 
             existing_report = (
                 db.query(Report)
@@ -154,7 +184,7 @@ def populate(dry_run: bool = False) -> None:
                 # Update path if file now exists
                 if pdf_path_obj.exists() and not existing_report.pdf_path:
                     existing_report.pdf_path     = str(pdf_path_obj)
-                    existing_report.pdf_filename  = canonical_filename
+                    existing_report.pdf_filename  = pdf_path_obj.name
                     existing_report.file_hash     = file_hash(pdf_path_obj)
                     existing_report.file_size     = pdf_path_obj.stat().st_size
                 n_skipped += 1
@@ -164,7 +194,7 @@ def populate(dry_run: bool = False) -> None:
                 company_id        = company_id,
                 year              = year,
                 report_type       = "annual",
-                pdf_filename      = canonical_filename if pdf_path_obj.exists() else pdf_filename_scraped,
+                pdf_filename      = pdf_path_obj.name if pdf_path_obj.exists() else pdf_filename_scraped,
                 pdf_path          = str(pdf_path_obj) if pdf_path_obj.exists() else None,
                 source_url        = source_url,
                 file_hash         = file_hash(pdf_path_obj) if pdf_path_obj.exists() else None,
