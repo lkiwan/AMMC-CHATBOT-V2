@@ -24,7 +24,7 @@ from pathlib import Path
 # Ensure project root is on path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from config import PDFS_DIR, SCRAPER_COMPANIES_CSV_CSV, SCRAPER_MANIFEST_CSV_CSV
+from config import PDFS_DIR, SCRAPER_COMPANIES_CSV, SCRAPER_MANIFEST_CSV
 from db.models import Company, Report
 from db.session import get_db, check_connection
 
