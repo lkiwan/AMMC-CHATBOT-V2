@@ -189,6 +189,12 @@ def run_extraction(
         debug=EXTRACTION_DEBUG,
     )
 
+    # On copie les valeurs simples (id, chemin, nom de fichier) pendant
+    # que la session est ouverte : une fois le bloc « with » fermé, les
+    # objets Report sont détachés de la session et lire leurs attributs
+    # lève DetachedInstanceError (constaté le 2026-12-02). La boucle
+    # travaille donc sur ces tuples, et chaque écriture rouvre une
+    # session pour recharger le rapport par son id.
     with get_db() as db:
         q = db.query(Report)
         if not force:
@@ -197,20 +203,20 @@ def run_extraction(
             q = q.join(Company).filter(Company.normalized_name == company_filter)
         if limit:
             q = q.limit(limit)
-        reports = q.all()
+        reports = [(r.id, r.pdf_path, r.pdf_filename) for r in q.all()]
 
     logger.info("Reports to process: %d", len(reports))
 
     job_started = datetime.now(timezone.utc)
     n_ok = n_fail = n_ocr = 0
 
-    for i, report in enumerate(reports, 1):
-        pdf_path = Path(report.pdf_path) if report.pdf_path else None
+    for i, (report_id, report_path, report_filename) in enumerate(reports, 1):
+        pdf_path = Path(report_path) if report_path else None
 
         if not pdf_path or not pdf_path.exists():
-            logger.warning("[%d/%d] PDF not found: %s", i, len(reports), report.pdf_filename)
+            logger.warning("[%d/%d] PDF not found: %s", i, len(reports), report_filename)
             with get_db() as db:
-                r = db.query(Report).get(report.id)
+                r = db.query(Report).get(report_id)
                 r.extraction_status = "failed"
             n_fail += 1
             continue
@@ -221,7 +227,7 @@ def run_extraction(
             result = extractor.extract(pdf_path)
 
             with get_db() as db:
-                r = db.query(Report).get(report.id)
+                r = db.query(Report).get(report_id)
                 persist_result(db, r, result)
 
             if result.extraction_status == "ocr_required":
@@ -240,13 +246,13 @@ def run_extraction(
             logger.error("Unhandled error for %s: %s", pdf_path.name, exc)
             with get_db() as db:
                 db.add(ExtractionError(
-                    report_id     = report.id,
+                    report_id     = report_id,
                     filename      = pdf_path.name,
                     error_type    = type(exc).__name__,
                     error_message = str(exc),
                     stack_trace   = traceback.format_exc(),
                 ))
-                r = db.query(Report).get(report.id)
+                r = db.query(Report).get(report_id)
                 r.extraction_status = "failed"
             n_fail += 1
 
