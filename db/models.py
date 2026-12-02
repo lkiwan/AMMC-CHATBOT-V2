@@ -88,6 +88,15 @@ class ExtractionMethod(str, enum.Enum):
     MANUAL = "manual"
 
 
+# Convention pour toutes les colonnes Enum ci-dessous : les migrations
+# ont créé ces colonnes en TEXTE (VARCHAR 50, ex. « pending »), pas en
+# type ENUM natif PostgreSQL. On déclare donc chaque Enum avec
+# native_enum=False + values_callable sur les VALEURS (« pending »,
+# « table »…) pour que SQLAlchemy lise et écrive exactement le texte
+# présent en base. Sans cela, l'insertion échoue : « type
+# "extractionstatus" does not exist » (constaté le 2026-12-02).
+
+
 # ── A. Le référentiel : sociétés et rapports ────────────────────────────────────────────────────────────────
 
 class Company(Base):
@@ -148,7 +157,7 @@ class Report(Base):
 
     # Extraction state
     extraction_status: Mapped[ExtractionStatus] = mapped_column(
-        Enum(ExtractionStatus), default=ExtractionStatus.PENDING, nullable=False
+        Enum(ExtractionStatus, native_enum=False, values_callable=lambda e: [m.value for m in e]), default=ExtractionStatus.PENDING, nullable=False
     )
     extraction_quality: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     processing_started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -230,8 +239,8 @@ class FinancialMetric(Base):
     # Metric identification
     metric_name: Mapped[str] = mapped_column(String(300), nullable=False)
     normalized_metric_name: Mapped[str] = mapped_column(String(300), nullable=False)
-    metric_category: Mapped[MetricCategory] = mapped_column(Enum(MetricCategory), default=MetricCategory.OTHER, nullable=False)
-    statement_type: Mapped[Optional[StatementType]] = mapped_column(Enum(StatementType), nullable=True)
+    metric_category: Mapped[MetricCategory] = mapped_column(Enum(MetricCategory, native_enum=False, values_callable=lambda e: [m.value for m in e]), default=MetricCategory.OTHER, nullable=False)
+    statement_type: Mapped[Optional[StatementType]] = mapped_column(Enum(StatementType, native_enum=False, values_callable=lambda e: [m.value for m in e]), nullable=True)
 
     # Value (both raw and normalized)
     raw_value: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
@@ -248,7 +257,7 @@ class FinancialMetric(Base):
     # Quality
     confidence: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)
     extraction_method: Mapped[ExtractionMethod] = mapped_column(
-        Enum(ExtractionMethod), default=ExtractionMethod.TABLE, nullable=False
+        Enum(ExtractionMethod, native_enum=False, values_callable=lambda e: [m.value for m in e]), default=ExtractionMethod.TABLE, nullable=False
     )
     is_validated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     validation_warning: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
