@@ -48,8 +48,24 @@ def persist_result(db, report: Report, result: ExtractionResult) -> None:
 
     company_id = report.company_id
 
+    # Garde-fou valeurs monstres (ajouté le 2026-12-02) : les colonnes
+    # NUMERIC(20, 4) refusent toute valeur ≥ 10^16, et le critère
+    # « plausible » de la confiance (borne 10^15) n'est qu'un signal
+    # doux — un monstre gardait une note de 0,85 et passait le seuil.
+    # Résultat : 62 rapports entiers perdus pour UN chiffre absurde
+    # (NumericValueOutOfRange, transaction annulée). Ici, on écarte
+    # le chiffre monstre, jamais le rapport.
+    def _safe(v):
+        return None if (v is not None and abs(v) >= 1e15) else v
+
     # ── Financial metrics ─────────────────────────────────────────────────────
     for m in result.metrics:
+        if m.value is not None and abs(m.value) >= 1e15:
+            logger.warning(
+                "Valeur monstre ignorée (rapport %s, %s, %s) : %s",
+                report.id, m.normalized_name, m.year, m.value,
+            )
+            continue
         existing = (
             db.query(FinancialMetric)
             .filter_by(
@@ -102,7 +118,10 @@ def persist_result(db, report: Report, result: ExtractionResult) -> None:
         year = stmt.year
         if year != report.year:
             continue
-        f    = stmt.fields
+        # Même garde-fou que pour les indicateurs : un champ monstre
+        # devient None au lieu de faire échouer tout l'état.
+        f    = {k: (_safe(v) if isinstance(v, (int, float)) else v)
+                for k, v in stmt.fields.items()}
 
         if stmt.statement_type == "income_statement":
             existing = db.query(IncomeStatement).filter_by(
