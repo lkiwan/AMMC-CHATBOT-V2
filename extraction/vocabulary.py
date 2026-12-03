@@ -29,10 +29,20 @@ import unicodedata
 # ── Normalisation helpers ─────────────────────────────────────────────────────
 
 def _fold(text: str) -> str:
-    """Lowercase + strip accents + compress whitespace."""
+    """Lowercase + strip accents + compress whitespace.
+
+    Les apostrophes et la ponctuation deviennent des ESPACES :
+    les PDF écrivent « d'investissement » avec une apostrophe
+    typographique que l'encodage ASCII supprimerait (« dinvestissement »,
+    illisible pour les alias), et « (diminution) » colle le mot à sa
+    parenthèse. Sans cette étape, les libellés à apostrophe ne
+    contiennent aucun alias — et un alias court comme « tresorerie »
+    (le poste de bilan) volait alors tous les libellés de flux.
+    """
     nfd = unicodedata.normalize("NFD", text)
-    ascii_ = nfd.encode("ascii", "ignore").decode()
-    return re.sub(r"\s+", " ", ascii_.lower()).strip()
+    ascii_ = nfd.encode("ascii", "ignore").decode().lower()
+    ascii_ = re.sub(r"[^a-z0-9]+", " ", ascii_)
+    return re.sub(r"\s+", " ", ascii_).strip()
 
 
 # ── Le dictionnaire : nom unique → toutes ses écritures connues ────────────────────────────────────────────────────────
@@ -162,16 +172,33 @@ METRIC_ALIASES: dict[str, list[str]] = {
         "capacite d autofinancement", "caf",
         "flux nets de tresorerie generes par l activite",
         "tresorerie generee par les operations",
+        # Formulations du modèle CNC marocain (comptes consolidés) :
+        # « Flux nets de trésorerie liés aux activités opérationnelles »
+        "flux nets de tresorerie lies aux activites operationnelles",
+        "flux net de tresorerie lie aux activites operationnelles",
+        "flux de tresorerie lies aux activites operationnelles",
+        "flux nets de tresorerie provenant des activites operationnelles",
+        "flux de tresorerie provenant des activites operationnelles",
     ],
     "investing_cash_flow": [
         "flux d investissement", "flux des activites d investissement",
         "investing activities", "cash flow from investing",
         "flux nets de tresorerie lies aux investissements",
+        # Modèle CNC : « …liés aux activités d'investissement »
+        "flux nets de tresorerie lies aux activites d investissement",
+        "flux net de tresorerie lie aux activites d investissement",
+        "flux de tresorerie lies aux activites d investissement",
+        "flux nets de tresorerie provenant des activites d investissement",
     ],
     "financing_cash_flow": [
         "flux de financement", "flux des activites de financement",
         "financing activities", "cash flow from financing",
         "flux nets de tresorerie lies au financement",
+        # Modèle CNC : « …liés aux activités de financement »
+        "flux nets de tresorerie lies aux activites de financement",
+        "flux net de tresorerie lie aux activites de financement",
+        "flux de tresorerie lies aux activites de financement",
+        "flux nets de tresorerie provenant des activites de financement",
     ],
     "capex": [
         "capex", "investissements", "acquisitions d immobilisations",
@@ -186,6 +213,17 @@ METRIC_ALIASES: dict[str, list[str]] = {
         "variation de tresorerie", "variation nette de tresorerie",
         "net change in cash", "cash variation",
         "augmentation diminution de tresorerie",
+        # Modèle CNC : « Augmentation/(diminution) nette de la
+        # trésorerie et équivalents de trésorerie », et le tableau
+        # « Variation de LA trésorerie » des notes.
+        "augmentation diminution nette de la tresorerie",
+        "variation de la tresorerie",
+        # La phrase entière : sans elle, l'alias « tresorerie et
+        # equivalents de tresorerie » du poste de bilan (cash),
+        # plus long, gagne sur « variation de la tresorerie ».
+        "variation de la tresorerie et equivalents de tresorerie",
+        "augmentation nette de la tresorerie",
+        "diminution nette de la tresorerie",
     ],
 }
 
