@@ -117,6 +117,8 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
 
   const isBank = sector?.toLowerCase().includes("banque") || sector?.toLowerCase().includes("assur");
   const suggestions = buildExamples(companyName || "COSUMAR", year || 2021, isBank);
+  // L'exemple du placeholder : la touche Tab le dépose dans la case.
+  const exampleQuestion = `Quel est le résultat net de ${companyName || "COSUMAR"} en ${year || 2021} ?`;
 
   // Persist history to localStorage whenever it changes
   useEffect(() => {
@@ -627,20 +629,30 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
       ) : (
         <>
 <div className="chat-composer">
+            <div className="composer-input-wrap">
             <textarea
               ref={textRef}
               rows={1}
               value={input}
-              placeholder={`Ex. : Quel est le résultat net de ${companyName || "COSUMAR"} en ${year || 2021} ?`}
+              className={input ? "" : "has-tab-hint"}
+              placeholder={`Ex. : ${exampleQuestion}`}
               onInput={grow}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Tab" && !input.trim()) {
+                  // Case vide : Tab dépose l'exemple dans la case,
+                  // modifiable avant l'envoi.
+                  e.preventDefault();
+                  setInput(exampleQuestion);
+                  setTimeout(grow, 0);
+                } else if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   submit();
                 }
               }}
             />
+            {!input && <kbd className="tab-key" aria-hidden="true">Tab</kbd>}
+            </div>
             <button
               className="btn-send"
               disabled={busy || !input.trim()}
@@ -663,7 +675,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
             </p>
           )}
           {!isDemo && !isUser && (
-            <p className="chat-hint">Entrée pour envoyer · Maj+Entrée pour nouvelle ligne</p>
+            <p className="chat-hint">Entrée pour envoyer · Maj+Entrée pour nouvelle ligne · Tab pour insérer l'exemple</p>
           )}
         </>
       )}

@@ -1013,6 +1013,21 @@ input, textarea { font-family: var(--sans); }
   background: #fff;
   box-shadow: 0 0 0 3px rgba(37,99,235,.1), 0 2px 10px rgba(37,99,235,.06);
 }
+/* L'enveloppe de la case : porte la touche « Tab » affichée dans
+   le coin quand la case est vide (Tab insère l'exemple). */
+.composer-input-wrap {
+  position: relative; flex: 1; display: flex;
+}
+.chat-composer textarea.has-tab-hint { padding-right: 52px; }
+.tab-key {
+  position: absolute; right: 10px; top: 50%;
+  transform: translateY(-50%);
+  font: 600 10.5px var(--sans); color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--line); border-bottom-width: 2px;
+  border-radius: 5px; padding: 3px 7px;
+  pointer-events: none;
+}
 .btn-send {
   width: 42px; height: 42px;
   display: flex; align-items: center; justify-content: center;
