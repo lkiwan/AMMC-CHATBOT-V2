@@ -52,6 +52,7 @@ from config import (CHROMA_DIR, CHUNKS_DIR, GLOBAL_COLLECTION, HISTORY_LIMIT,
                     LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, TOP_K)
 
 from api.statement_tables import statement_answer
+from api.direct_answers import comparison_answer, metric_answer
 
 _YEAR_RE = re.compile(r"\b(20\d{2}|19\d{2})\b")
 _META_STOP = {"du", "de", "la", "le", "les", "des", "au", "aux", "sa", "spa", "sca",
@@ -433,6 +434,16 @@ def answer_stream(
         yield table
         return
 
+    # Réponses directes (Étape 22) : une comparaison de deux
+    # sociétés, ou un chiffre simple, lus dans la base structurée
+    # — exacts, avec leur page, sans passer par le modèle.
+    direct = comparison_answer(question, _resolve_year(question, year)) or metric_answer(
+        question, _resolve_company(question, company), _resolve_year(question, year)
+    )
+    if direct is not None:
+        yield direct
+        return
+
     collection = load_store()
     if collection is None:
         yield ("Index introuvable. Lancez d'abord : python main.py index", [])
@@ -483,6 +494,16 @@ def answer_stream_tokens(
     )
     if table is not None:
         text, sources = table
+        yield (text, None)
+        yield ("", sources)
+        return
+
+    # Réponses directes (Étape 22), comme dans answer_stream.
+    direct = comparison_answer(question, _resolve_year(question, year)) or metric_answer(
+        question, _resolve_company(question, company), _resolve_year(question, year)
+    )
+    if direct is not None:
+        text, sources = direct
         yield (text, None)
         yield ("", sources)
         return

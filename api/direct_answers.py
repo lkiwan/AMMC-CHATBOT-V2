@@ -1,0 +1,335 @@
+"""Étape 22 — Les réponses directes : un chiffre, lu dans la base.
+
+POURQUOI CE FICHIER EXISTE
+--------------------------
+Une question simple — « Quel est le chiffre d'affaires de
+COSUMAR en 2021 ? » — a une réponse EXACTE dans PostgreSQL
+(table financial_metrics). L'envoyer au modèle de langage avec
+des extraits de texte, c'est risquer un refus ou une erreur
+alors que le chiffre est là, avec sa page. Ce module répond
+donc directement depuis la base, comme le mode tableau
+(api/statement_tables.py) le fait pour les états complets.
+
+LES RÈGLES (les mêmes partout, pour toutes les sociétés)
+--------------------------------------------------------
+- Il faut UNE société résolue et UN indicateur reconnu dans la
+  question (le vocabulaire de l'extraction fait la traduction).
+- Année écrite ou sélectionnée : cette année-là seulement.
+- Aucune année (« Tous ») : TOUTES les années disponibles, dans
+  un petit tableau — la réponse contient toutes les années.
+- Deux sociétés nommées + un indicateur + une année : la
+  COMPARAISON directe (les deux chiffres et l'écart).
+- Confiance minimale 0,40 (le seuil du projet) : en dessous, on
+  ne sert pas le chiffre.
+- Questions d'explication (« pourquoi », « présente-moi »,
+  « quels sont les risques »…) : pas de réponse directe, le
+  chemin normal du chat continue.
+- Le chiffre d'une année peut venir du rapport de l'année
+  suivante (colonne comparative) : la source citée est alors le
+  rapport qui contient réellement le chiffre.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from db.models import Company, FinancialMetric, Report
+from db.session import SessionLocal
+
+_MIN_CONFIDENCE = 0.4
+
+# Mots qui disent « ce n'est pas une question de chiffre simple ».
+_EXCLUDED = (
+    "pourquoi", "comment", "explique", "explication", "presente",
+    "presentation", "apercu", "risque", "risques", "activite",
+    "histoire", "evolution explique",
+)
+
+_UNIT_LABELS = {
+    "MAD": "MAD",
+    "KMAD": "milliers de MAD",
+    "MMAD": "millions de MAD",
+}
+
+_GENERIC_TOKENS = {
+    "bank", "banque", "capital", "holding", "groupe", "group",
+    "maroc", "societe", "compagnie", "industries", "international",
+    "assurances", "assurance",
+}
+
+
+def _fold(text: str) -> str:
+    """Minuscules sans accents, comme partout dans le projet."""
+    return (
+        unicodedata.normalize("NFD", text or "")
+        .encode("ascii", "ignore")
+        .decode()
+        .lower()
+    )
+
+
+def _fmt(value) -> str:
+    """1234567.8 -> « 1 234 567,8 » (format français)."""
+    v = float(value)
+    s = f"{v:,.1f}" if abs(v) % 1 else f"{v:,.0f}"
+    return s.replace(",", " ").replace(".", ",")
+
+
+def _pdf_url(stem: str) -> str:
+    from extraction.build_index import load_scraper_meta
+
+    return load_scraper_meta().get(stem, {}).get("document_url", "")
+
+
+def _companies_in_question(question: str) -> list[str]:
+    """Les sociétés NOMMÉES dans la question (noms normalisés).
+
+    Un mot ne désigne une société que s'il n'appartient qu'à elle
+    (mots distinctifs, 3 lettres et plus — CIH, OCP, SBM sont des
+    sigles courts —, hors mots génériques) : la même prudence que
+    le suggesteur."""
+    from extraction.build_index import load_scraper_meta
+
+    meta = load_scraper_meta()
+    folded = _fold(question)
+    tokens = set(re.findall(r"\b\w+\b", folded))
+    by_norm: dict[str, set[str]] = {}
+    for stem, m in meta.items():
+        norm = m.get("company_normalized", stem)
+        words = {
+            w
+            for w in re.split(r"[_\s\-]+", _fold(m.get("company", norm)))
+            if len(w) >= 3 and w not in _GENERIC_TOKENS
+        }
+        words |= {
+            w
+            for w in norm.split("_")
+            if len(w) >= 3 and w not in _GENERIC_TOKENS
+        }
+        by_norm.setdefault(norm, set()).update(words)
+    counts: dict[str, int] = {}
+    for words in by_norm.values():
+        for w in words:
+            counts[w] = counts.get(w, 0) + 1
+    found = [
+        norm
+        for norm, words in by_norm.items()
+        if any(w in tokens and counts[w] == 1 for w in words)
+    ]
+    return sorted(found)
+
+
+def _wanted_year(year) -> int | None:
+    try:
+        return int(year) if year is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
+    """La meilleure ligne par année pour un indicateur : confiance
+    la plus haute ; à égalité, le rapport de l'année elle-même
+    plutôt que la colonne comparative du rapport suivant."""
+    rows = (
+        db.query(FinancialMetric)
+        .filter(
+            FinancialMetric.company_id == company.id,
+            FinancialMetric.normalized_metric_name == metric,
+            FinancialMetric.value.isnot(None),
+            FinancialMetric.confidence >= _MIN_CONFIDENCE,
+        )
+        .all()
+    )
+    best: dict[int, FinancialMetric] = {}
+    for row in rows:
+        current = best.get(row.year)
+        if current is None:
+            best[row.year] = row
+            continue
+        cur_own = 1 if _report_year(db, current) == current.year else 0
+        new_own = 1 if _report_year(db, row) == row.year else 0
+        if (float(row.confidence), new_own) > (float(current.confidence), cur_own):
+            best[row.year] = row
+    return best
+
+
+def _report_year(db, row: FinancialMetric) -> int | None:
+    report = db.query(Report).filter(Report.id == row.report_id).first()
+    return report.year if report else None
+
+
+def _source_for(db, company: Company, row: FinancialMetric) -> dict:
+    report = db.query(Report).filter(Report.id == row.report_id).first()
+    stem = (
+        report.chroma_stem
+        if report and report.chroma_stem
+        else f"{company.normalized_name}_{report.year if report else row.year}"
+    )
+    page = row.source_page or 1
+    return {
+        "label": f"{company.name} ({row.year}), p.{page}",
+        "page": page,
+        "report": stem,
+        "year": str(row.year),
+        "url": _pdf_url(stem),
+    }
+
+
+def _render_single(company: Company, row: FinancialMetric, source: dict) -> str:
+    unit = _UNIT_LABELS.get(row.unit or "MAD", row.unit or "MAD")
+    return (
+        f"**{row.metric_name} — {company.name} ({row.year}) : "
+        f"{_fmt(row.value)} {unit}**\n\n"
+        f"Chiffre extrait du rapport annuel (p.{source['page']}) — "
+        f"base structurée, recopié sans calcul du modèle."
+    )
+
+
+def _render_all_years(
+    company: Company, label: str, best: dict[int, FinancialMetric],
+    sources: list[dict],
+) -> str:
+    years = sorted(best)
+    units = {best[y].unit or "MAD" for y in years}
+    lines = [f"### {label} — {company.name} (toutes les années)", ""]
+    if len(units) == 1:
+        unit = _UNIT_LABELS.get(units.pop(), "MAD")
+        lines += [f"| Année | Montant ({unit}) |", "| --- | --- |"]
+        lines += [f"| {y} | {_fmt(best[y].value)} |" for y in years]
+    else:
+        # Unités différentes selon les années (erreur d'unité
+        # possible) : on les affiche au lieu de les mélanger.
+        lines += ["| Année | Montant | Unité |", "| --- | --- | --- |"]
+        lines += [
+            f"| {y} | {_fmt(best[y].value)} | "
+            f"{_UNIT_LABELS.get(best[y].unit or 'MAD', best[y].unit or 'MAD')} |"
+            for y in years
+        ]
+    lines += [
+        "",
+        "Chiffres extraits des rapports annuels — base structurée, "
+        "recopiés sans calcul du modèle. Détail des pages : "
+        + " · ".join(
+            f"({company.name} {s['year']}, p.{s['page']})" for s in sources
+        ),
+    ]
+    return "\n".join(lines)
+
+
+def metric_answer(
+    question: str, company_normalized: str | None, year=None
+) -> tuple[str, list[dict]] | None:
+    """Le point d'entrée, appelé par api/chat.py après le mode
+    tableau. Rend (texte, sources) ou None (le chat continue)."""
+    if not company_normalized:
+        return None
+    folded = _fold(question)
+    if any(word in folded for word in _EXCLUDED):
+        return None
+    named = _companies_in_question(question)
+    if len(named) >= 2:
+        return None  # comparaison : voir comparison_answer
+    from extraction.vocabulary import normalize_metric_name
+
+    metric = normalize_metric_name(question)
+    if metric is None:
+        return None
+    try:
+        return _build(company_normalized, metric, _wanted_year(year))
+    except Exception as exc:  # base éteinte, table absente, etc.
+        print(f"[réponse directe] indisponible ({type(exc).__name__}: {exc})")
+        return None
+
+
+def _build(
+    company_normalized: str, metric: str, wanted: int | None
+) -> tuple[str, list[dict]] | None:
+    db = SessionLocal()
+    try:
+        company = (
+            db.query(Company)
+            .filter(Company.normalized_name == company_normalized)
+            .first()
+        )
+        if company is None:
+            return None
+        best = _best_rows(db, company, metric)
+        if wanted is not None:
+            row = best.get(wanted)
+            if row is None:
+                return None
+            source = _source_for(db, company, row)
+            return _render_single(company, row, source), [source]
+        if not best:
+            return None
+        if len(best) == 1:
+            row = next(iter(best.values()))
+            source = _source_for(db, company, row)
+            return _render_single(company, row, source), [source]
+        sources = [_source_for(db, company, best[y]) for y in sorted(best)]
+        label = best[max(best)].metric_name
+        return _render_all_years(company, label, best, sources), sources
+    finally:
+        db.close()
+
+
+def comparison_answer(
+    question: str, year=None
+) -> tuple[str, list[dict]] | None:
+    """« Compare le résultat net de COSUMAR et de CIH en 2021 » :
+    exactement deux sociétés nommées + un indicateur + une année
+    -> les deux chiffres de la base et l'écart, sans le modèle."""
+    folded = _fold(question)
+    if any(word in folded for word in _EXCLUDED):
+        return None
+    named = _companies_in_question(question)
+    if len(named) != 2:
+        return None
+    from extraction.vocabulary import normalize_metric_name
+
+    metric = normalize_metric_name(question)
+    wanted = _wanted_year(year)
+    if metric is None or wanted is None:
+        return None
+    try:
+        db = SessionLocal()
+        try:
+            parts: list[tuple[Company, FinancialMetric, dict]] = []
+            for norm in named:
+                company = (
+                    db.query(Company)
+                    .filter(Company.normalized_name == norm)
+                    .first()
+                )
+                if company is None:
+                    return None
+                row = _best_rows(db, company, metric).get(wanted)
+                if row is None:
+                    return None
+                parts.append((company, row, _source_for(db, company, row)))
+
+            # Le rendu se fait DANS la session : après fermeture,
+            # les objets détachés ne répondent plus.
+            (c1, r1, s1), (c2, r2, s2) = parts
+            unit = _UNIT_LABELS.get(r1.unit or "MAD", r1.unit or "MAD")
+            lines = [
+                f"### {r1.metric_name} ({wanted}) — comparaison",
+                "",
+                f"| Société | Montant ({unit}) |",
+                "| --- | --- |",
+                f"| {c1.name} | {_fmt(r1.value)} |",
+                f"| {c2.name} | {_fmt(r2.value)} |",
+                "",
+                f"Écart : **{_fmt(abs(float(r1.value) - float(r2.value)))} {unit}** "
+                f"en faveur de {c1.name if float(r1.value) >= float(r2.value) else c2.name}.",
+                "",
+                "Chiffres extraits des rapports annuels — base structurée, "
+                "recopiés sans calcul du modèle.",
+            ]
+            return "\n".join(lines), [s1, s2]
+        finally:
+            db.close()
+    except Exception as exc:
+        print(f"[comparaison] indisponible ({type(exc).__name__}: {exc})")
+        return None

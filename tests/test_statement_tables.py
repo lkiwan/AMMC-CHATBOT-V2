@@ -144,3 +144,31 @@ class TestStatementAnswer:
         assert result is not None
         _, sources = result
         assert sources[0]["url"] == "https://www.ammc.ma/cosumar_2021.pdf"
+
+    def test_no_year_serves_all_years(self, fake_db):
+        # Règle « Tous » : sans année, un tableau PAR année
+        # utilisable, de la plus ancienne à la plus récente.
+        db = fake_db()
+        company = db.query(Company).filter_by(normalized_name="cosumar").one()
+        r22 = Report(company_id=company.id, year=2022, chroma_stem="cosumar_2022")
+        db.add(r22)
+        db.flush()
+        db.add(
+            CashFlow(
+                report_id=r22.id, company_id=company.id, year=2022,
+                operating_cash_flow=248.8,
+                investing_cash_flow=-249.7, financing_cash_flow=-599.9,
+                capex=-282.6, net_change_in_cash=-600.9,
+                unit="MMAD", source_page=90, confidence=0.9,
+            )
+        )
+        db.commit()
+        db.close()
+        result = st.statement_answer(
+            "Donne-moi le tableau de flux de trésorerie de COSUMAR", "cosumar", None
+        )
+        assert result is not None
+        text, sources = result
+        assert "(2021)" in text and "(2022)" in text
+        assert text.index("(2021)") < text.index("(2022)")
+        assert len(sources) == 2

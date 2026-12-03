@@ -214,6 +214,24 @@ def statement_answer(question: str, company_normalized: str | None,
         return None
 
 
+def _render_report(spec: dict, company: Company, report: Report,
+                   db) -> tuple[str, dict] | None:
+    """Le tableau d'UN rapport, s'il est utilisable (état présent
+    et au moins _MIN_ROWS lignes remplies). Rend (texte, source)."""
+    statement = getattr(report, spec["relation"])
+    if statement is None:
+        return None
+    rows = [
+        (label, getattr(statement, attr))
+        for attr, label in spec["fields"]
+        if getattr(statement, attr) is not None
+    ]
+    if len(rows) < _MIN_ROWS:
+        return None
+    text, sources = _render(spec, company, report, statement, rows, db)
+    return text, sources[0]
+
+
 def _build_answer(spec: dict, company_normalized: str,
                   wanted: int | None) -> tuple[str, list[dict]] | None:
     db = SessionLocal()
@@ -228,23 +246,28 @@ def _build_answer(spec: dict, company_normalized: str,
             .all()
         )
         # Année demandée = cette année-là seulement, jamais une
-        # autre servie en silence. Sans année : de la plus récente
-        # à la plus ancienne (ordre de la requête ci-dessus).
+        # autre servie en silence.
         if wanted is not None:
-            reports = [r for r in reports if r.year == wanted]
-        for report in reports:
-            statement = getattr(report, spec["relation"])
-            if statement is None:
-                continue
-            rows = [
-                (label, getattr(statement, attr))
-                for attr, label in spec["fields"]
-                if getattr(statement, attr) is not None
-            ]
-            if len(rows) < _MIN_ROWS:
-                continue
-            return _render(spec, company, report, statement, rows, db)
-        return None
+            for report in reports:
+                if report.year != wanted:
+                    continue
+                block = _render_report(spec, company, report, db)
+                if block is not None:
+                    return block[0], [block[1]]
+            return None
+        # « Tous » (aucune année) : un tableau PAR année, de la
+        # plus ancienne à la plus récente — la réponse contient
+        # toutes les années, comme demandé par le filtre.
+        blocks: list[str] = []
+        sources: list[dict] = []
+        for report in sorted(reports, key=lambda r: r.year):
+            block = _render_report(spec, company, report, db)
+            if block is not None:
+                blocks.append(block[0])
+                sources.append(block[1])
+        if not blocks:
+            return None
+        return "\n\n".join(blocks), sources
     finally:
         db.close()
 
