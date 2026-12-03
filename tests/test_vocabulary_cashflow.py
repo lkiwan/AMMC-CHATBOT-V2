@@ -41,3 +41,26 @@ class TestCashFlowLabels:
         assert normalize_metric_name(
             "Flux de trésorerie d'exploitation"
         ) == "operating_cash_flow"
+
+    # Les libellés EXACTS du TFT consolidé COSUMAR 2021 (p.84,
+    # lus dans le document officiel) :
+    def test_cosumar_2021_real_labels(self):
+        assert normalize_metric_name(
+            "Flux net de trésorerie liés aux activités opérationnelles"
+        ) == "operating_cash_flow"
+        assert normalize_metric_name(
+            "Flux net de trésorerie liés aux activités d'investissement"
+        ) == "investing_cash_flow"
+        assert normalize_metric_name(
+            "Flux net de trésorerie provenant des activités de financement"
+        ) == "financing_cash_flow"
+        assert normalize_metric_name(
+            "Acquisition d'immobilisations corporelles et incorporelles"
+        ) == "capex"
+
+    def test_caf_is_not_operating_cash_flow(self):
+        # La CAF est un solde intermédiaire du tableau, pas le flux
+        # d'exploitation : elle ne doit plus être rangée là.
+        assert normalize_metric_name(
+            "Capacité d'autofinancement après coût de l'endettement financier net et impôt"
+        ) != "operating_cash_flow"

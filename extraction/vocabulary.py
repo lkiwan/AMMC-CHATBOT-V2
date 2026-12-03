@@ -169,22 +169,27 @@ METRIC_ALIASES: dict[str, list[str]] = {
         "flux de tresorerie d exploitation", "flux operationnels",
         "flux des activites operationnelles",
         "operating cash flow", "cash flow from operations",
-        "capacite d autofinancement", "caf",
         "flux nets de tresorerie generes par l activite",
         "tresorerie generee par les operations",
         # Formulations du modèle CNC marocain (comptes consolidés) :
-        # « Flux nets de trésorerie liés aux activités opérationnelles »
+        # « Flux net de trésorerie liés aux activités opérationnelles »
+        "flux net de tresorerie lies aux activites operationnelles",
         "flux nets de tresorerie lies aux activites operationnelles",
         "flux net de tresorerie lie aux activites operationnelles",
         "flux de tresorerie lies aux activites operationnelles",
         "flux nets de tresorerie provenant des activites operationnelles",
         "flux de tresorerie provenant des activites operationnelles",
+        # ATTENTION : « capacité d'autofinancement » (CAF) n'est PAS
+        # le flux d'exploitation — c'est un solde intermédiaire du
+        # tableau. L'avoir en alias rangeait la CAF (1 353,9 chez
+        # COSUMAR 2021) à la place du vrai flux (2 073,2). Retirée.
     ],
     "investing_cash_flow": [
         "flux d investissement", "flux des activites d investissement",
         "investing activities", "cash flow from investing",
         "flux nets de tresorerie lies aux investissements",
         # Modèle CNC : « …liés aux activités d'investissement »
+        "flux net de tresorerie lies aux activites d investissement",
         "flux nets de tresorerie lies aux activites d investissement",
         "flux net de tresorerie lie aux activites d investissement",
         "flux de tresorerie lies aux activites d investissement",
@@ -194,7 +199,10 @@ METRIC_ALIASES: dict[str, list[str]] = {
         "flux de financement", "flux des activites de financement",
         "financing activities", "cash flow from financing",
         "flux nets de tresorerie lies au financement",
-        # Modèle CNC : « …liés aux activités de financement »
+        # Modèle CNC : « …liés aux activités de financement », et la
+        # variante COSUMAR « …PROVENANT des activités de financement »
+        "flux net de tresorerie provenant des activites de financement",
+        "flux net de tresorerie lies aux activites de financement",
         "flux nets de tresorerie lies aux activites de financement",
         "flux net de tresorerie lie aux activites de financement",
         "flux de tresorerie lies aux activites de financement",
@@ -204,6 +212,10 @@ METRIC_ALIASES: dict[str, list[str]] = {
         "capex", "investissements", "acquisitions d immobilisations",
         "capital expenditures", "depenses d investissement",
         "acquisitions immobilisations corporelles",
+        # Libellé réel du TFT : « Acquisition d'immobilisations
+        # corporelles et incorporelles » (singulier)
+        "acquisition d immobilisations corporelles et incorporelles",
+        "acquisition d immobilisations",
     ],
     "free_cash_flow": [
         "free cash flow", "flux de tresorerie libre",
