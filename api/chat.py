@@ -55,7 +55,8 @@ from api.statement_tables import statement_answer
 
 _YEAR_RE = re.compile(r"\b(20\d{2}|19\d{2})\b")
 _META_STOP = {"du", "de", "la", "le", "les", "des", "au", "aux", "sa", "spa", "sca",
-              "and", "of", "ex", "et", "al", "groupe", "group", "bank", "maroc"}
+              "and", "of", "ex", "et", "al", "groupe", "group", "bank", "maroc",
+              "capital", "holding"}
 
 STOP = {"est", "les", "des", "une", "dans", "pour", "avec", "entre", "quel", "quelle",
         "quels", "quelles", "comment", "donner", "donne", "fait", "sont", "avoir",
@@ -130,13 +131,23 @@ def invalidate() -> None:
     _collection = None
 
 
-def _build_company_index() -> dict[str, str]:
+def _build_company_index(meta_map: dict | None = None) -> dict[str, str]:
     """Construit la table alias -> société normalisée, depuis les
     métadonnées du scraper : chaque morceau du nom, les sigles
     entre parenthèses du nom affiché (BCP…), et ses mots de 4+
-    lettres — en excluant les mots trop communs (_META_STOP)."""
-    meta_map = _get_scraper_meta()
-    aliases: dict[str, str] = {}
+    lettres — en excluant les mots trop communs (_META_STOP).
+
+    Règle de prudence : un alias qui désigne PLUSIEURS sociétés
+    est ÉCARTÉ. Exemple vécu : « capital » pointait sur Aradei
+    Capital, donc « Quel est le capital de CIH ? » partait chez
+    Aradei. Mieux vaut ne pas deviner que deviner faux."""
+    if meta_map is None:
+        meta_map = _get_scraper_meta()
+    candidates: dict[str, set[str]] = {}
+
+    def _add(alias: str, norm: str) -> None:
+        candidates.setdefault(alias, set()).add(norm)
+
     seen: set[str] = set()
     for stem, m in meta_map.items():
         norm = m.get("company_normalized", stem)
@@ -146,17 +157,18 @@ def _build_company_index() -> dict[str, str]:
         # Parts of the normalized slug
         for part in norm.split("_"):
             if len(part) >= 3 and part not in _META_STOP:
-                aliases.setdefault(part, norm)
+                _add(part, norm)
         # Parenthesized abbreviations in display name, e.g. "(BCP)"
         display = m.get("company", "")
         for abbr in re.findall(r'\(([A-Z]{2,})\)', display):
-            aliases.setdefault(abbr.lower(), norm)
+            _add(abbr.lower(), norm)
         # Words ≥4 from display name
         for word in re.split(r'[\s\-_()/]+', display):
             w = _fold(word)
             if len(w) >= 4 and w not in _META_STOP:
-                aliases.setdefault(w, norm)
-    return aliases
+                _add(w, norm)
+    # Ne garder que les alias sans ambiguïté (une seule société).
+    return {a: next(iter(ns)) for a, ns in candidates.items() if len(ns) == 1}
 
 
 def _resolve_company(question: str, company: str | None) -> str | None:

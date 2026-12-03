@@ -266,9 +266,11 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
               };
               return next;
             });
-            const target = cited || sources?.find((s) => s?.url);
-            if (target?.url) {
-              onOpenSource(target);
+            // Ouverture automatique UNIQUEMENT si la réponse cite
+            // vraiment cette source : sans citation, on ne déplace
+            // pas le PDF (il pourrait montrer une autre société).
+            if (cited?.url) {
+              onOpenSource(cited);
               if (!pdfOpen) onTogglePdf?.();
             }
             // Save Q&A pair + full thread to persistent history
