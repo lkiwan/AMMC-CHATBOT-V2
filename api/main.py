@@ -71,6 +71,7 @@ from api.analytics import (append_event, get_anon_convos, get_deep, get_summary,
 from extraction.build_index import (build_index, find_pdfs, iter_reports,
                                     load_registry, load_scraper_meta)
 from api.chat import answer, answer_stream_tokens, invalidate, load_store
+from api.suggest import suggest_questions
 from config import (API_TOKEN, CHUNKS_DIR, CORS_ORIGINS, LLM_MODEL, PDFS_DIR,
                     RATE_LIMIT_PER_MIN, RAW_DIR, WATCH_ENABLED)
 from extraction.extract import sanitize_stem
@@ -714,6 +715,14 @@ def companies():
     for r in result:
         r["years"] = sorted(r["years"], reverse=True)
     return result
+
+
+@app.get("/api/suggest")
+def suggest(q: str = ""):
+    """Suggestions de questions pendant la frappe : questions
+    complètes construites avec les sociétés et années réelles
+    (voir api/suggest.py — aucun modèle de langage)."""
+    return {"suggestions": suggest_questions(q, companies())}
 
 
 def _log_question(

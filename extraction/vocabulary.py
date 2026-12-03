@@ -169,6 +169,13 @@ METRIC_ALIASES: dict[str, list[str]] = {
         "capitaux propres part du groupe", "total capitaux propres",
         "capitaux propres consolides",
     ],
+    "share_capital": [
+        # Le capital social seul (une ligne du bilan passif) —
+        # ajouté pour répondre aux questions « capital de X » et
+        # pour calculer le nombre d'actions (BPA).
+        "capital social", "capital souscrit",
+        "capital social ou personnel",
+    ],
     # ── Cash Flow ─────────────────────────────────────────────────────────
     "operating_cash_flow": [
         "flux de tresorerie d exploitation", "flux operationnels",
@@ -297,6 +304,7 @@ _CATEGORY_MAP: dict[str, str] = {
     "non_current_liabilities": "liabilities",
     "debt": "liabilities",
     "equity": "equity",
+    "share_capital": "equity",
     "operating_cash_flow": "cash_flow",
     "investing_cash_flow": "cash_flow",
     "financing_cash_flow": "cash_flow",
@@ -328,6 +336,7 @@ _STATEMENT_MAP: dict[str, str] = {
     "non_current_liabilities": "balance_sheet",
     "debt": "balance_sheet",
     "equity": "balance_sheet",
+    "share_capital": "balance_sheet",
     "operating_cash_flow": "cash_flow",
     "investing_cash_flow": "cash_flow",
     "financing_cash_flow": "cash_flow",

@@ -76,6 +76,7 @@ export const fetchReports   = () => request("/reports");
 export const fetchMetrics   = () => request("/metrics");
 export const fetchTables    = (rapport) => request(`/tables${rapport ? `?rapport=${encodeURIComponent(rapport)}` : ""}`);
 export const fetchCompanies = () => request("/companies");
+export const fetchSuggestions = (q) => request(`/suggest?q=${encodeURIComponent(q)}`);
 export const fetchPdfs      = () => request("/pdfs");
 export const reingest       = () => request("/ingest", { method: "POST" });
 export const fetchAnalytics = () => request("/analytics");

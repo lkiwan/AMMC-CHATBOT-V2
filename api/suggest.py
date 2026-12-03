@@ -1,0 +1,211 @@
+"""api/suggest.py — Le suggesteur intelligent de questions.
+
+À QUOI ÇA SERT ?
+----------------
+Pendant que l'utilisateur tape sa question, ce module propose des
+questions COMPLÈTES et bien formées, construites uniquement avec
+des données réelles de la plateforme (sociétés indexées, leurs
+années, les indicateurs du vocabulaire). Chaque suggestion est
+donc, par construction, une question à laquelle le système sait
+répondre. Aucun modèle de langage : rapide et gratuit.
+
+COMMENT IL « COMPREND » LA FRAPPE ?
+----------------------------------
+1. La société : les mots tapés sont comparés aux noms des sociétés
+   (mot exact, début de mot — « attij » trouve Attijariwafa — et
+   même faute de frappe proche, via difflib). Un mot partagé par
+   plusieurs sociétés (ex. « capital ») vaut peu : il ne désigne
+   personne.
+2. L'indicateur : les mots tapés sont comparés aux mots de
+   repérage de chaque indicateur connu (« cap » → capital social,
+   « tres » → trésorerie…). Le plus précis gagne.
+3. L'année : un nombre de 4 chiffres dans le texte, sinon la
+   dernière année disponible de la société.
+4. L'intention spéciale : « bilan », « flux », « cpc » demandent
+   un état complet ; « présente » demande la présentation.
+
+Exemple : l'utilisateur tape « cih cap » → société CIH + début
+d'indicateur capital → première suggestion :
+« Quel est le capital social de CIH BANK en 2025 ? »
+"""
+
+import difflib
+import re
+
+from extraction.vocabulary import _fold
+
+# Les indicateurs proposables : (nom normalisé, phrase affichée
+# dans la question, mots de repérage pendant la frappe).
+_METRICS: list[tuple[str, str, tuple[str, ...]]] = [
+    ("share_capital", "le capital social", ("capital", "social")),
+    ("net_banking_income", "le produit net bancaire", ("produit", "bancaire", "pnb")),
+    ("revenue", "le chiffre d'affaires", ("chiffre", "affaires", "revenus", "ca")),
+    ("net_income_group_share", "le résultat net part du groupe", ("rnpg",)),
+    ("net_income", "le résultat net", ("resultat", "benefice")),
+    ("total_assets", "le total de l'actif", ("actif",)),
+    ("equity", "les capitaux propres", ("capitaux", "propres", "fonds")),
+    ("cash", "la trésorerie", ("tresorerie", "liquidites")),
+    ("debt", "la dette", ("dette", "endettement")),
+    ("operating_income", "le résultat d'exploitation", ("exploitation", "rex")),
+    ("ebitda", "l'EBITDA", ("ebitda", "ebe")),
+]
+
+# Les états complets demandables (même esprit que le mode tableau).
+_STATEMENTS: list[tuple[str, str]] = [
+    ("bilan", "le bilan"),
+    ("flux", "le tableau de flux de trésorerie"),
+    ("cpc", "le compte de produits et charges"),
+]
+
+# Mots qui annoncent une demande de présentation de la société.
+_PRESENTATION_WORDS = {"presente", "presentation", "activite", "apercu", "decouvrir"}
+
+
+def _de(name: str) -> str:
+    """« de COSUMAR » mais « d'ATTIJARIWAFA » (élision)."""
+    if name and name[0].upper() in "AEIOUÀÂÉÈÊH":
+        return f"d'{name}"
+    return f"de {name}"
+
+
+def _latest_year(company: dict, wanted: str | None) -> str | None:
+    years = [str(y) for y in company.get("years", [])]
+    if not years:
+        return wanted
+    if wanted and wanted in years:
+        return wanted
+    return max(years)
+
+
+def _company_scores(tokens: list[str], folded: str, companies: list[dict]) -> list[tuple[int, dict]]:
+    """Note chaque société selon les mots tapés (0 = aucun rapport)."""
+    # Fréquence de chaque mot de nom : un mot partagé par plusieurs
+    # sociétés désigne mal (ex. « capital », « bank »).
+    word_freq: dict[str, int] = {}
+    per_company_words: list[set[str]] = []
+    for c in companies:
+        words = set(_fold(c.get("company", "")).split())
+        words |= set(c.get("company_normalized", "").split("_"))
+        per_company_words.append(words)
+        for w in words:
+            word_freq[w] = word_freq.get(w, 0) + 1
+
+    scored: list[tuple[int, dict]] = []
+    for c, words in zip(companies, per_company_words):
+        score = 0
+        if _fold(c.get("company", "")) and _fold(c.get("company", "")) in folded:
+            score += 120  # le nom complet est tapé
+        for t in tokens:
+            if t in words:
+                score += 100 if word_freq.get(t, 0) == 1 else 25
+            elif len(t) >= 2 and any(w.startswith(t) for w in words):
+                score += 60  # début de mot : « attij », « cih »…
+            elif len(t) >= 4 and difflib.get_close_matches(t, words, n=1, cutoff=0.8):
+                score += 40  # faute de frappe proche
+        if score:
+            scored.append((score, c))
+    scored.sort(key=lambda s: (-s[0], s[1].get("company", "")))
+    return scored
+
+
+def _metric_match(tokens: list[str]) -> tuple[str, str] | None:
+    """Le meilleur indicateur deviné depuis les mots tapés."""
+    best: tuple[int, str, str] | None = None
+    for norm, phrase, words in _METRICS:
+        score = 0
+        for w in words:
+            if w in tokens:
+                score += len(w)
+            elif len(w) >= 4 and any(
+                len(t) >= 3 and w.startswith(t) for t in tokens
+            ):
+                # Début de mot tapé (« cap »…) : points fixes, pour
+                # ne pas favoriser le mot le plus long — « cap »
+                # vise « capital » autant que « capitaux », et à
+                # égalité l'ordre du tableau tranche (capital
+                # social est premier).
+                score += 5
+        if score and (best is None or score > best[0]):
+            best = (score, norm, phrase)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+def _statement_match(tokens: list[str]) -> str | None:
+    for key, phrase in _STATEMENTS:
+        if key in tokens:
+            return phrase
+    return None
+
+
+def suggest_questions(text: str, companies: list[dict], limit: int = 6) -> list[str]:
+    """Propose jusqu'à `limit` questions complètes à partir du
+    texte en cours de frappe et des sociétés réellement indexées
+    (même forme que la sortie de /api/companies)."""
+    if not text or len(text.strip()) < 2 or not companies:
+        return []
+    folded = _fold(text)
+    tokens = re.findall(r"\b\w+\b", folded)
+    year_match = re.search(r"\b(?:19|20)\d{2}\b", text)
+    wanted_year = year_match.group(0) if year_match else None
+
+    ranked = _company_scores(tokens, folded, companies)
+    metric = _metric_match(tokens)
+    statement = _statement_match(tokens)
+    presentation = any(t in _PRESENTATION_WORDS for t in tokens)
+
+    out: list[str] = []
+
+    def add(q: str) -> None:
+        if q not in out:
+            out.append(q)
+
+    def metric_q(company: dict, phrase: str) -> str:
+        year = _latest_year(company, wanted_year)
+        return f"Quel est {phrase} {_de(company.get('company', ''))} en {year} ?"
+
+    def statement_q(company: dict, phrase: str) -> str:
+        year = _latest_year(company, wanted_year)
+        return f"Donne-moi {phrase} {_de(company.get('company', ''))} en {year}"
+
+    def presentation_q(company: dict) -> str:
+        year = _latest_year(company, wanted_year)
+        return (
+            f"Présente-moi {company.get('company', '')} "
+            f"à partir de son rapport {year}"
+        )
+
+    if ranked:
+        primary = ranked[0][1]
+        if presentation:
+            add(presentation_q(primary))
+        if metric:
+            add(metric_q(primary, metric[1]))
+        if statement:
+            add(statement_q(primary, statement))
+        if not (presentation or metric or statement):
+            # Société seule : les questions les plus utiles, selon
+            # le secteur (une banque : le PNB d'abord).
+            sector = _fold(primary.get("sector", ""))
+            if "banque" in sector or "assurance" in sector:
+                top = ["le produit net bancaire", "le résultat net", "le total de l'actif"]
+            else:
+                top = ["le chiffre d'affaires", "le résultat net", "le total de l'actif"]
+            for phrase in top:
+                add(metric_q(primary, phrase))
+            add(statement_q(primary, "le bilan"))
+            add(presentation_q(primary))
+        # Une deuxième société devinée peut compléter la liste.
+        if len(ranked) > 1 and metric:
+            add(metric_q(ranked[1][1], metric[1]))
+    elif metric:
+        # Indicateur sans société : on le propose pour quelques
+        # sociétés connues, par ordre alphabétique (déterministe).
+        for company in sorted(companies, key=lambda c: c.get("company", ""))[:3]:
+            add(metric_q(company, metric[1]))
+    elif statement:
+        for company in sorted(companies, key=lambda c: c.get("company", ""))[:3]:
+            add(statement_q(company, statement))
+
+    return out[:limit]

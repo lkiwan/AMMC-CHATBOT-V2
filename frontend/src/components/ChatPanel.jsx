@@ -9,7 +9,7 @@
 // fait foi, pas le navigateur.
 
 import React, { useEffect, useRef, useState } from "react";
-import { deleteHistory, fetchHistory, fetchMe, sendChatStream, trackEvent } from "../api.js";
+import { deleteHistory, fetchHistory, fetchMe, fetchSuggestions, sendChatStream, trackEvent } from "../api.js";
 import Markdown from "./Markdown.jsx";
 
 const LS_KEY       = "ammc-qa-history";
@@ -104,6 +104,10 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
   const [textRef, grow] = useAutoGrow();
   const bottomRef = useRef(null);
   const streamIdxRef = useRef(null);
+  // Suggesteur intelligent : suggestions pendant la frappe.
+  const [sug, setSug] = useState([]);
+  const [sugIdx, setSugIdx] = useState(-1);
+  const sugTimer = useRef(null);
   const [demoMsgsUsed, setDemoMsgsUsed] = useState(getDemoMsgsUsed);
 
   // Server-side account quota (5 free messages/day, resets at midnight)
@@ -185,6 +189,34 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     }, 50);
   };
 
+  // Pendant la frappe : après 200 ms de pause, on demande les
+  // suggestions au serveur, complétées par les questions de
+  // l'historique qui correspondent au texte.
+  const handleInput = (v) => {
+    setInput(v);
+    if (sugTimer.current) clearTimeout(sugTimer.current);
+    const needle = v.trim().toLowerCase();
+    if (needle.length < 2) {
+      setSug([]);
+      setSugIdx(-1);
+      return;
+    }
+    sugTimer.current = setTimeout(async () => {
+      let serverList = [];
+      try {
+        const r = await fetchSuggestions(v);
+        serverList = r?.suggestions || [];
+      } catch {
+        serverList = [];
+      }
+      const hist = qaHistory
+        .map((h) => h.question)
+        .filter((q) => q && q.toLowerCase().includes(needle));
+      setSug([...new Set([...serverList, ...hist])].slice(0, 8));
+      setSugIdx(-1);
+    }, 200);
+  };
+
   // Un clic sur un exemple ne l'envoie PAS : il le dépose dans la
   // case de saisie, où l'utilisateur peut le modifier (changer la
   // société ou l'année) ou l'envoyer tel quel avec Entrée.
@@ -202,6 +234,8 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     const question = (text ?? input).trim();
     if (!question || busy) return;
     setInput("");
+    setSug([]);
+    setSugIdx(-1);
     if (textRef.current) textRef.current.style.height = "auto";
     setError(null);
 
@@ -630,6 +664,26 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
         </div>
       ) : (
         <>
+          {sug.length > 0 && (
+            <div className="suggest-box">
+              <p className="suggest-title">Questions suggérées — cliquez pour déposer dans la case</p>
+              {sug.map((q, i) => (
+                <button
+                  key={q}
+                  className={`suggest-item${i === sugIdx ? " active" : ""}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    fillExample(q);
+                    setSug([]);
+                    setSugIdx(-1);
+                  }}
+                  onMouseEnter={() => setSugIdx(i)}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          )}
 <div className="chat-composer">
             <div className="composer-input-wrap">
             <textarea
@@ -639,10 +693,30 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
               className={input ? "" : "has-tab-hint"}
               placeholder={`Ex. : ${exampleQuestion}`}
               onInput={grow}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => handleInput(e.target.value)}
+              onBlur={() => setTimeout(() => { setSug([]); setSugIdx(-1); }, 150)}
               onKeyDown={(e) => {
-                if (e.key === "Tab" && !input.trim()) {
-                  // Case vide : Tab dépose l'exemple dans la case,
+                if (sug.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+                  e.preventDefault();
+                  setSugIdx((i) =>
+                    e.key === "ArrowDown"
+                      ? (i + 1) % sug.length
+                      : i <= 0
+                        ? sug.length - 1
+                        : i - 1
+                  );
+                } else if (sug.length && sugIdx >= 0 && (e.key === "Enter" || e.key === "Tab")) {
+                  // Une suggestion est sélectionnée : elle se
+                  // dépose dans la case, sans partir.
+                  e.preventDefault();
+                  fillExample(sug[sugIdx]);
+                  setSug([]);
+                  setSugIdx(-1);
+                } else if (e.key === "Escape") {
+                  setSug([]);
+                  setSugIdx(-1);
+                } else if (e.key === "Tab" && !input.trim()) {
+                  // Case vide : Tab dépose l'exemple du placeholder,
                   // modifiable avant l'envoi.
                   e.preventDefault();
                   setInput(exampleQuestion);

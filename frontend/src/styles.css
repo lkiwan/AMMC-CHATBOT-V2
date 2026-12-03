@@ -1028,6 +1028,29 @@ input, textarea { font-family: var(--sans); }
   border-radius: 5px; padding: 3px 7px;
   pointer-events: none;
 }
+/* Suggesteur intelligent : la liste des questions proposées
+   pendant la frappe, juste au-dessus de la case. */
+.suggest-box {
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  max-height: 252px; overflow-y: auto;
+  flex-shrink: 0;
+}
+.suggest-title {
+  font-size: 11px; color: var(--muted);
+  margin: 0; padding: 8px 14px 2px;
+}
+.suggest-item {
+  display: block; width: 100%; text-align: left;
+  font: 500 13px var(--sans); color: var(--ink-2);
+  background: none; border: none;
+  padding: 8px 14px; cursor: pointer;
+  line-height: 1.45;
+}
+.suggest-item.active,
+.suggest-item:hover {
+  background: var(--accent-soft); color: var(--accent);
+}
 .btn-send {
   width: 42px; height: 42px;
   display: flex; align-items: center; justify-content: center;
