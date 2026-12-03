@@ -28,9 +28,14 @@ class TestSuggest:
     def test_company_and_metric_fragment(self):
         out = suggest_questions("quel est le cap de cih", COMPANIES)
         assert out
+        # La question canonique complète est dans la liste…
+        assert any(
+            "capital social" in q and "CIH BANK" in q and "2025" in q
+            for q in out
+        )
+        # …et la première est la continuation du texte tapé.
+        assert out[0].lower().startswith("quel est le cap")
         assert "capital social" in out[0]
-        assert "CIH BANK" in out[0]
-        assert "2025" in out[0]  # dernière année disponible
 
     def test_company_prefix(self):
         out = suggest_questions("cosum", COMPANIES)
@@ -43,11 +48,11 @@ class TestSuggest:
 
     def test_statement_intent(self):
         out = suggest_questions("bilan cih", COMPANIES)
-        assert out and "bilan" in out[0] and "CIH BANK" in out[0]
+        assert any("bilan" in q and "CIH BANK" in q for q in out)
 
     def test_presentation_intent(self):
         out = suggest_questions("presente attijariwafa", COMPANIES)
-        assert out and out[0].startswith("Présente-moi")
+        assert any(q.startswith("Présente-moi") for q in out)
 
     def test_bank_company_only_suggests_pnb_first(self):
         out = suggest_questions("cih", COMPANIES)
@@ -78,6 +83,37 @@ class TestSuggest:
         b = suggest_questions("capital social", COMPANIES, rng=random.Random(42))
         assert a == b
         assert len(a) == 3  # trois sociétés tirées au hasard
+
+
+class TestContinuation:
+    """La première suggestion continue le texte tapé, elle ne le
+    remplace pas par une autre question."""
+
+    def test_continuation_completes_metric_company_year(self):
+        out = suggest_questions("quel est le capital de cih en", COMPANIES)
+        assert out
+        first = out[0].lower()
+        assert first.startswith("quel est le capital")
+        assert "capital social" in first
+        assert "2025" in first and first.rstrip().endswith("?")
+
+    def test_continuation_finishes_truncated_word(self):
+        out = suggest_questions("donne moi le bilan de cosum", COMPANIES)
+        assert out
+        assert "cosumar" in out[0].lower()
+        assert "2025" in out[0]
+
+    def test_continuation_with_focus_company(self):
+        out = suggest_questions(
+            "quel est le capital en",
+            COMPANIES,
+            focus_company="cih_bank",
+            focus_year="2021",
+        )
+        assert out
+        first = out[0]
+        assert "CIH BANK" in first and "2021" in first
+        assert "en de" not in first  # ordre naturel conservé
 
     def test_gibberish_and_short_input(self):
         assert suggest_questions("zz", COMPANIES) == []

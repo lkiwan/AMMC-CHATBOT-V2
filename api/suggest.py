@@ -37,6 +37,15 @@ CONTEXTE DE LA BARRE LATÉRALE :
   société), les sociétés proposées sont tirées au HASARD parmi
   les indexées : la liste change à chaque fois au lieu de
   retomber toujours sur les mêmes.
+
+LA CONTINUATION D'ABORD :
+-------------------------
+La première suggestion n'est pas une autre question : c'est le
+texte de l'utilisateur COMPLÉTÉ — son dernier mot tronqué est
+fini (« cosum » → « cosumar »), la phrase de l'indicateur est
+complétée (« capital » → « capital social »), et la société et
+l'année manquantes sont ajoutées à la fin. Les autres questions
+proposées viennent ensuite.
 """
 
 import difflib
@@ -150,6 +159,106 @@ def _statement_match(tokens: list[str]) -> str | None:
     return None
 
 
+def _metric_core(phrase: str) -> str:
+    """La phrase d'indicateur sans son article : « le capital
+    social » -> « capital social », « l'EBITDA » -> « ebitda »."""
+    core = _fold(phrase)
+    for art in ("les ", "le ", "la ", "l "):
+        if core.startswith(art):
+            return core[len(art):]
+    return core
+
+
+def _build_completion(
+    text: str,
+    company: dict | None,
+    metric: tuple[str, str] | None,
+    year: str | None,
+) -> str | None:
+    """Continue le texte de l'utilisateur au lieu de proposer une
+    autre question : mot tronqué fini, phrase d'indicateur
+    complétée, société et année manquantes ajoutées, « ? » final.
+    Exemple : « quel est le capital de cih en » devient
+    « quel est le capital social de cih en 2025 ? »."""
+    out = text.strip()
+    if not out or company is None:
+        return None
+    tokens = re.findall(r"\b\w+\b", _fold(out))
+    if not tokens:
+        return None
+
+    # 1) Dernier mot tronqué -> mot complet (société ou indicateur).
+    targets: list[str] = []
+    if metric:
+        targets += _metric_core(metric[1]).split()
+    targets += _fold(company.get("company", "")).split()
+    last = tokens[-1]
+    if len(last) >= 3:
+        for w in targets:
+            if w != last and w.startswith(last):
+                out = re.sub(r"\S+$", w, out)
+                tokens = re.findall(r"\b\w+\b", _fold(out))
+                break
+
+    # 2) Phrase de l'indicateur complétée : capital -> capital social.
+    if metric:
+        words = _metric_core(metric[1]).split()
+        if len(words) > 1 and words[1] not in tokens:
+            if words[0] in tokens:
+                out = re.sub(
+                    rf"\b{re.escape(words[0])}\b",
+                    f"{words[0]} {' '.join(words[1:])}",
+                    out,
+                    count=1,
+                    flags=re.I,
+                )
+                tokens = re.findall(r"\b\w+\b", _fold(out))
+            else:
+                # Fragment de l'indicateur, même au milieu du
+                # texte : « cap » -> « capital social ».
+                frag = next(
+                    (
+                        t
+                        for t in tokens
+                        if len(t) >= 3
+                        and t != words[0]
+                        and words[0].startswith(t)
+                    ),
+                    None,
+                )
+                if frag:
+                    out = re.sub(
+                        rf"\b{re.escape(frag)}\b",
+                        " ".join(words),
+                        out,
+                        count=1,
+                        flags=re.I,
+                    )
+                    tokens = re.findall(r"\b\w+\b", _fold(out))
+
+    # 3) Société absente -> ajoutée (avant un « en » final, pour
+    #    garder « … de CIH BANK en 2025 » et non « en de CIH BANK »).
+    name = company.get("company", "")
+    name_words = [w for w in _fold(name).split() if len(w) >= 3]
+    if name and not any(w in tokens for w in name_words):
+        if tokens and tokens[-1] == "en":
+            out = re.sub(r"\ben\s*$", "", out, flags=re.I).rstrip()
+            out = f"{out} {_de(name)} en"
+        else:
+            out = f"{out} {_de(name)}"
+        tokens = re.findall(r"\b\w+\b", _fold(out))
+
+    # 4) Année absente -> ajoutée.
+    if year and not re.search(r"\b(?:19|20)\d{2}\b", out):
+        out += f" {year}" if tokens and tokens[-1] == "en" else f" en {year}"
+
+    # 5) Ponctuation finale.
+    out = out.rstrip()
+    if not out.endswith("?"):
+        out += " ?"
+    return out
+
+
 def suggest_questions(
     text: str,
     companies: list[dict],
@@ -194,6 +303,7 @@ def suggest_questions(
     presentation = any(t in _PRESENTATION_WORDS for t in tokens)
 
     out: list[str] = []
+    main_company: dict | None = None
 
     def add(q: str) -> None:
         if q not in out:
@@ -216,6 +326,7 @@ def suggest_questions(
 
     if ranked:
         primary = ranked[0][1]
+        main_company = primary
         if presentation:
             add(presentation_q(primary))
         if metric:
@@ -234,19 +345,46 @@ def suggest_questions(
                 add(metric_q(primary, phrase))
             add(statement_q(primary, "le bilan"))
             add(presentation_q(primary))
-        # Une deuxième société devinée peut compléter la liste.
-        if len(ranked) > 1 and metric:
+        # Une deuxième société devinée peut compléter la liste —
+        # seulement si elle est presque aussi sûre que la première
+        # (sinon « cap de cih » proposerait aussi Aradei Capital).
+        if len(ranked) > 1 and metric and ranked[1][0] >= ranked[0][0] * 0.8:
             add(metric_q(ranked[1][1], metric[1]))
     elif metric:
         # Indicateur sans société : tirage au hasard parmi les
         # sociétés indexées — la liste varie au lieu de retomber
         # toujours sur les mêmes noms.
         pool = rng.sample(companies, min(3, len(companies)))
+        main_company = pool[0] if pool else None
         for company in pool:
             add(metric_q(company, metric[1]))
     elif statement:
         pool = rng.sample(companies, min(3, len(companies)))
+        main_company = pool[0] if pool else None
         for company in pool:
             add(statement_q(company, statement))
 
-    return out[:limit]
+    result = out[:limit]
+
+    # La continuation du texte tapé, en première position : pas
+    # une autre question, la sienne — complétée.
+    if main_company is None and focus_company and companies:
+        main_company = companies[0]
+    if main_company is not None and (metric or statement or presentation):
+        comp = None
+        ft = _fold(text)
+        for q in result:
+            fq = _fold(q)
+            if fq.startswith(ft) or ft in fq:
+                comp = q  # une suggestion continue déjà le texte
+                break
+        if comp is None:
+            comp = _build_completion(
+                text,
+                main_company,
+                metric,
+                _latest_year(main_company, wanted_year),
+            )
+        if comp and comp not in result and _fold(comp) != ft:
+            result = [comp] + [r for r in result if r != comp][: limit - 1]
+    return result
