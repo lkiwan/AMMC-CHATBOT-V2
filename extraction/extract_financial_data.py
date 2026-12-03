@@ -35,6 +35,28 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 
+def _merge_statement(existing, fields: dict, stmt) -> None:
+    """Met à jour un état déjà en base avec une nouvelle extraction.
+
+    Règle de fusion : une valeur nouvelle NON VIDE remplace
+    l'ancienne ; une valeur vide n'efface jamais ce qui existe.
+    Avant ce correctif, un état écrit une première fois n'était
+    JAMAIS mis à jour : la ré-extraction de COSUMAR 2021 laissait
+    en base l'ancien flux d'exploitation faux (la capacité
+    d'autofinancement, 1 353,9) alors que le document donne
+    2 073,2 — et les indicateurs, eux, étaient bien corrigés.
+    """
+    columns = existing.__table__.columns
+    for name, value in fields.items():
+        if value is not None and name in columns:
+            setattr(existing, name, value)
+    if stmt.unit:
+        existing.unit = stmt.unit
+    if stmt.source_page:
+        existing.source_page = stmt.source_page
+    existing.confidence = stmt.confidence
+
+
 def persist_result(db, report: Report, result: ExtractionResult) -> None:
     """Write extracted data to PostgreSQL (metrics + statements)."""
 
@@ -127,7 +149,9 @@ def persist_result(db, report: Report, result: ExtractionResult) -> None:
             existing = db.query(IncomeStatement).filter_by(
                 company_id=company_id, report_id=report.id, year=year
             ).first()
-            if not existing:
+            if existing:
+                _merge_statement(existing, f, stmt)
+            else:
                 db.add(IncomeStatement(
                     company_id             = company_id,
                     report_id              = report.id,
@@ -153,7 +177,17 @@ def persist_result(db, report: Report, result: ExtractionResult) -> None:
             existing = db.query(BalanceSheet).filter_by(
                 company_id=company_id, report_id=report.id, year=year
             ).first()
-            if not existing:
+            if existing:
+                _merge_statement(existing, f, stmt)
+                from extraction.validator import validate_balance_sheet
+                val = validate_balance_sheet(
+                    existing.total_assets,
+                    existing.total_liabilities,
+                    existing.equity,
+                )
+                existing.balance_check_passed    = val.passed
+                existing.balance_discrepancy_pct = val.discrepancy_pct
+            else:
                 from extraction.validator import validate_balance_sheet
                 val = validate_balance_sheet(
                     f.get("total_assets"),
@@ -187,7 +221,9 @@ def persist_result(db, report: Report, result: ExtractionResult) -> None:
             existing = db.query(CashFlow).filter_by(
                 company_id=company_id, report_id=report.id, year=year
             ).first()
-            if not existing:
+            if existing:
+                _merge_statement(existing, f, stmt)
+            else:
                 db.add(CashFlow(
                     company_id           = company_id,
                     report_id            = report.id,
