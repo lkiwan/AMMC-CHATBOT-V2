@@ -120,6 +120,9 @@ def parse_number(text: str) -> Optional[float]:
       "1 245,50"     -> 1245.50
       "1.245,50"     -> 1245.50
       "1.245.500"    -> 1245500.0
+      "17.236.165.00" -> 17236165.0 (le dernier point est la
+                          décimale : la virgule du PDF a été lue
+                          comme un point — groupes de 3, puis 2)
       "(125)"        -> -125.0   (parenthèses = négatif)
       "-125"         -> -125.0
       "N/A", "—"     -> None     (pas un nombre)
@@ -180,8 +183,16 @@ def parse_number(text: str) -> Optional[float]:
             # Comma is decimal, dots are thousands
             text = text.replace(" ", "").replace(".", "").replace(",", ".")
         elif n_dots >= 2 and n_commas == 0:
-            # "1.245.500" — dots are thousands
-            text = text.replace(" ", "").replace(".", "")
+            # "1.245.500" — dots are thousands.
+            # MAIS "17.236.165.00" : groupes de 3 chiffres puis un
+            # dernier groupe de 2 — le dernier point est en réalité
+            # la décimale (la virgule du document lue comme un point
+            # par pdfplumber). Sans ce cas, la valeur sortait x100.
+            parts = text.replace(" ", "").split(".")
+            if len(parts[-1]) == 2 and all(len(p) == 3 for p in parts[1:-1]):
+                text = "".join(parts[:-1]) + "." + parts[-1]
+            else:
+                text = text.replace(" ", "").replace(".", "")
         elif n_dots == 1 and n_commas == 0:
             # "1245.50" — dot is decimal
             text = text.replace(" ", "")

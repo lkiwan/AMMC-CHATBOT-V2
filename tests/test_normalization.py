@@ -109,3 +109,17 @@ class TestParseValueWithUnit:
     def test_none_for_empty(self):
         pv = parse_value_with_unit("")
         assert pv.value is None
+
+
+class TestParseNumberDecimalDot:
+    """La virgule décimale d'un PDF parfois lue comme un point :
+    "17.236.165.00" vaut 17 236 165,00 — pas x100."""
+
+    def test_dot_groups_then_two_digits_is_decimal(self):
+        assert parse_number("17.236.165.00") == 17236165.0
+
+    def test_dot_groups_all_three_digits_stay_thousands(self):
+        assert parse_number("1.245.500") == 1245500.0
+
+    def test_addoha_total_actif(self):
+        assert parse_number("17.689.795.961,24") == 17689795961.24
