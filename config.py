@@ -38,7 +38,10 @@ EXTRACTION_DEBUG = os.environ.get("EXTRACTION_DEBUG", "false").lower() == "true"
 # ── Modèle de langage ───────────────────────────────────────────────────────
 LLM_API_KEY = os.environ.get("GROQ_API_KEY", "")
 LLM_BASE_URL = os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
-LLM_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-specdec")
+# Modèle par défaut vérifié le 2026-12-03 : les anciens Llama de Groq
+# (llama-3.3-70b-specdec, puis -versatile) ne sont plus accessibles aux
+# clés standard ; openai/gpt-oss-120b figure dans la liste /models.
+LLM_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
 
 # ── Recherche (RAG) ─────────────────────────────────────────────────────────
 TOP_K = int(os.environ.get("TOP_K", "4"))
