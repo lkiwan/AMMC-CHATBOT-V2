@@ -48,6 +48,29 @@ function findCitedSource(text, sources) {
   return null;
 }
 
+// Pliage simple côté navigateur (minuscules, sans accents) pour
+// comparer le texte tapé et les anciennes questions.
+function foldFr(s) {
+  return (s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+// Mots-outils : ils ne disent rien sur le sujet d'une question.
+const QUERY_STOP = new Set([
+  "quel", "quelle", "quels", "quelles", "est", "sont", "le", "la",
+  "les", "de", "du", "des", "en", "au", "aux", "et", "pour", "sur",
+  "par", "dans", "qui", "que", "quoi", "comment", "donne", "moi",
+  "donner", "affiche", "montre", "presente",
+]);
+
+// Mots génériques des noms de sociétés (ne désignent personne).
+const NAME_STOP = new Set([
+  "societe", "maroc", "bank", "banque", "capital", "holding",
+  "groupe", "group", "compagnie", "industries", "international",
+]);
+
 // Exemples affichés à l'accueil du chat : une question COMPLÈTE par
 // type de réponse (société + indicateur + année), cliquable. Ils
 // apprennent le bon format à l'utilisateur, et chacun déclenche la
@@ -209,9 +232,38 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
       } catch {
         serverList = [];
       }
-      const hist = qaHistory
-        .map((h) => h.question)
-        .filter((q) => q && q.toLowerCase().includes(needle));
+      // L'historique obéit aux mêmes règles que le serveur :
+      // société sélectionnée -> seules SES questions (et son
+      // année) ; sinon, les questions qui contiennent tous les
+      // mots pleins tapés (« quel » seul ne ramène rien).
+      const foldedNeedle = foldFr(needle);
+      const contentTokens = foldedNeedle
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 3 && !QUERY_STOP.has(t));
+      let hist = [];
+      if (company) {
+        const nameTokens = foldFr(companyName || company)
+          .split(/[^a-z0-9]+/)
+          .filter((t) => t.length >= 3 && !NAME_STOP.has(t));
+        hist = qaHistory
+          .map((h) => h.question)
+          .filter((q) => {
+            if (!q) return false;
+            const fq = foldFr(q);
+            if (!nameTokens.some((t) => fq.includes(t))) return false;
+            if (year) {
+              const y = fq.match(/\b(?:19|20)\d{2}\b/);
+              if (y && y[0] !== String(year)) return false;
+            }
+            return true;
+          });
+      } else if (contentTokens.length) {
+        hist = qaHistory
+          .map((h) => h.question)
+          .filter(
+            (q) => q && contentTokens.every((t) => foldFr(q).includes(t))
+          );
+      }
       setSug([...new Set([...serverList, ...hist])].slice(0, 8));
       setSugIdx(-1);
     }, 200);
