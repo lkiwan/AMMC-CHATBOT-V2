@@ -76,7 +76,12 @@ export const fetchReports   = () => request("/reports");
 export const fetchMetrics   = () => request("/metrics");
 export const fetchTables    = (rapport) => request(`/tables${rapport ? `?rapport=${encodeURIComponent(rapport)}` : ""}`);
 export const fetchCompanies = () => request("/companies");
-export const fetchSuggestions = (q) => request(`/suggest?q=${encodeURIComponent(q)}`);
+export const fetchSuggestions = (q, company, year) => {
+  const params = new URLSearchParams({ q });
+  if (company) params.set("company", company);
+  if (year) params.set("year", String(year));
+  return request(`/suggest?${params.toString()}`);
+};
 export const fetchPdfs      = () => request("/pdfs");
 export const reingest       = () => request("/ingest", { method: "POST" });
 export const fetchAnalytics = () => request("/analytics");

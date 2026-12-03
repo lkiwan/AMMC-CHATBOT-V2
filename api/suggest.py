@@ -27,9 +27,20 @@ COMMENT IL « COMPREND » LA FRAPPE ?
 Exemple : l'utilisateur tape « cih cap » → société CIH + début
 d'indicateur capital → première suggestion :
 « Quel est le capital social de CIH BANK en 2025 ? »
+
+CONTEXTE DE LA BARRE LATÉRALE :
+-------------------------------
+- Si une société (et une année) est SÉLECTIONNÉE dans la barre
+  latérale, les suggestions ne parlent que d'elle et de cette
+  année-là — même si le texte nomme une autre société.
+- Sinon, quand la question est générique (un indicateur sans
+  société), les sociétés proposées sont tirées au HASARD parmi
+  les indexées : la liste change à chaque fois au lieu de
+  retomber toujours sur les mêmes.
 """
 
 import difflib
+import random
 import re
 
 from extraction.vocabulary import _fold
@@ -139,18 +150,45 @@ def _statement_match(tokens: list[str]) -> str | None:
     return None
 
 
-def suggest_questions(text: str, companies: list[dict], limit: int = 6) -> list[str]:
+def suggest_questions(
+    text: str,
+    companies: list[dict],
+    limit: int = 6,
+    focus_company: str | None = None,
+    focus_year: str | None = None,
+    rng: random.Random | None = None,
+) -> list[str]:
     """Propose jusqu'à `limit` questions complètes à partir du
     texte en cours de frappe et des sociétés réellement indexées
-    (même forme que la sortie de /api/companies)."""
+    (même forme que la sortie de /api/companies).
+
+    focus_company / focus_year : la sélection de la barre
+    latérale. Si une société est sélectionnée, on ne propose
+    qu'elle, et son année sélectionnée gagne sur celle du texte.
+    Sans sélection, les sociétés des questions génériques sont
+    tirées au hasard (rng injectable pour les tests)."""
     if not text or len(text.strip()) < 2 or not companies:
         return []
+    if rng is None:
+        rng = random.Random()
+    if focus_company:
+        focused = [
+            c for c in companies
+            if c.get("company_normalized") == focus_company
+        ]
+        if focused:
+            companies = focused
     folded = _fold(text)
     tokens = re.findall(r"\b\w+\b", folded)
     year_match = re.search(r"\b(?:19|20)\d{2}\b", text)
-    wanted_year = year_match.group(0) if year_match else None
+    wanted_year = focus_year or (year_match.group(0) if year_match else None)
 
     ranked = _company_scores(tokens, folded, companies)
+    # Seuil de détection : un mot partagé seul (ex. « capital »,
+    # 25 points) ne « détecte » pas une société — sinon taper
+    # « capital social » ne proposerait que les sociétés avec
+    # Capital dans le nom.
+    ranked = [r for r in ranked if r[0] >= 40]
     metric = _metric_match(tokens)
     statement = _statement_match(tokens)
     presentation = any(t in _PRESENTATION_WORDS for t in tokens)
@@ -200,12 +238,15 @@ def suggest_questions(text: str, companies: list[dict], limit: int = 6) -> list[
         if len(ranked) > 1 and metric:
             add(metric_q(ranked[1][1], metric[1]))
     elif metric:
-        # Indicateur sans société : on le propose pour quelques
-        # sociétés connues, par ordre alphabétique (déterministe).
-        for company in sorted(companies, key=lambda c: c.get("company", ""))[:3]:
+        # Indicateur sans société : tirage au hasard parmi les
+        # sociétés indexées — la liste varie au lieu de retomber
+        # toujours sur les mêmes noms.
+        pool = rng.sample(companies, min(3, len(companies)))
+        for company in pool:
             add(metric_q(company, metric[1]))
     elif statement:
-        for company in sorted(companies, key=lambda c: c.get("company", ""))[:3]:
+        pool = rng.sample(companies, min(3, len(companies)))
+        for company in pool:
             add(statement_q(company, statement))
 
     return out[:limit]

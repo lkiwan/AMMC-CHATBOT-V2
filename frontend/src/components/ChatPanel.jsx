@@ -204,7 +204,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     sugTimer.current = setTimeout(async () => {
       let serverList = [];
       try {
-        const r = await fetchSuggestions(v);
+        const r = await fetchSuggestions(v, company || null, year || null);
         serverList = r?.suggestions || [];
       } catch {
         serverList = [];

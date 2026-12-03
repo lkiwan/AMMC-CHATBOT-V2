@@ -718,11 +718,20 @@ def companies():
 
 
 @app.get("/api/suggest")
-def suggest(q: str = ""):
+def suggest(q: str = "", company: str = "", year: str = ""):
     """Suggestions de questions pendant la frappe : questions
     complètes construites avec les sociétés et années réelles
-    (voir api/suggest.py — aucun modèle de langage)."""
-    return {"suggestions": suggest_questions(q, companies())}
+    (voir api/suggest.py — aucun modèle de langage). Si une
+    société est sélectionnée dans la barre latérale, elle est
+    transmise ici et les suggestions ne parlent que d'elle."""
+    return {
+        "suggestions": suggest_questions(
+            q,
+            companies(),
+            focus_company=company or None,
+            focus_year=year or None,
+        )
+    }
 
 
 def _log_question(

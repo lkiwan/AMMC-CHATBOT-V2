@@ -17,6 +17,8 @@ COMPANIES = [
      "sector": "Agroalimentaire", "years": ["2025", "2021"]},
     {"company": "ARADEI CAPITAL", "company_normalized": "aradei_capital",
      "sector": "Immobilier", "years": ["2021"]},
+    {"company": "CDG CAPITAL", "company_normalized": "cdg_capital",
+     "sector": "Finance", "years": ["2021"]},
     {"company": "ATTIJARIWAFA BANK", "company_normalized": "attijariwafa_bank",
      "sector": "Banques", "years": ["2025", "2021"]},
 ]
@@ -54,6 +56,28 @@ class TestSuggest:
     def test_metric_without_company(self):
         out = suggest_questions("capital social", COMPANIES)
         assert out and all("capital social" in q for q in out)
+
+    def test_focus_company_and_year_win(self):
+        # Société sélectionnée dans la barre latérale : même si le
+        # texte nomme COSUMAR, les suggestions ne parlent que de
+        # CIH, et de l'année sélectionnée (2021).
+        out = suggest_questions(
+            "capital cosumar",
+            COMPANIES,
+            focus_company="cih_bank",
+            focus_year="2021",
+        )
+        assert out
+        assert all("CIH BANK" in q for q in out)
+        assert all("2021" in q for q in out)
+
+    def test_random_pool_is_deterministic_with_seed(self):
+        import random
+
+        a = suggest_questions("capital social", COMPANIES, rng=random.Random(42))
+        b = suggest_questions("capital social", COMPANIES, rng=random.Random(42))
+        assert a == b
+        assert len(a) == 3  # trois sociétés tirées au hasard
 
     def test_gibberish_and_short_input(self):
         assert suggest_questions("zz", COMPANIES) == []

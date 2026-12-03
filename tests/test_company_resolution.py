@@ -71,3 +71,22 @@ class TestCompanyResolution:
 
     def test_explicit_company_wins(self, index):
         assert chat._resolve_company("Quel est le capital ?", "cosumar") == "cosumar"
+
+    def test_named_company_beats_sidebar_selection(self, index):
+        # COSUMAR sélectionné, question sur CIH : CIH gagne.
+        assert (
+            chat._resolve_company("Quel est le capital de CIH en 2022 ?", "cosumar")
+            == "cih_bank"
+        )
+
+    def test_sidebar_selection_when_nothing_named(self, index):
+        assert (
+            chat._resolve_company("Quel est le capital en 2022 ?", "cosumar")
+            == "cosumar"
+        )
+
+    def test_written_year_beats_sidebar_year(self, index):
+        assert chat._resolve_year("Quel est le capital de CIH en 2022 ?", "2025") == "2022"
+
+    def test_sidebar_year_when_no_year_written(self, index):
+        assert chat._resolve_year("Quel est le capital de CIH ?", "2025") == "2025"

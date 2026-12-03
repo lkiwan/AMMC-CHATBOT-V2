@@ -172,16 +172,18 @@ def _build_company_index(meta_map: dict | None = None) -> dict[str, str]:
 
 
 def _resolve_company(question: str, company: str | None) -> str | None:
+    """La société NOMMÉE dans la question gagne sur la sélection
+    de la barre latérale ; la sélection ne sert que si la question
+    ne nomme personne. (Vu en vrai : COSUMAR sélectionné, question
+    « capital de CIH » — la réponse partait chez COSUMAR.)"""
     global _COMPANY_INDEX
-    if company:
-        return company
     if _COMPANY_INDEX is None:
         _COMPANY_INDEX = _build_company_index()
     folded = _fold(question)
     for token in re.findall(r'\b\w+\b', folded):
         if token in _COMPANY_INDEX:
             return _COMPANY_INDEX[token]
-    return None
+    return company
 
 
 def load_store() -> chromadb.Collection | None:
@@ -388,15 +390,15 @@ def _resolve_year(
     question: str,
     year: str | None,
 ) -> str | list[str] | None:
-    """Si aucune année n'est fournie, la pêcher dans la question.
-    Une seule année trouvée -> elle ; plusieurs -> la liste."""
-    if year:
-        return year
+    """L'année ÉCRITE dans la question gagne sur celle de la
+    barre latérale ; la sélection ne sert que si la question
+    n'écrit aucune année. Une seule année trouvée -> elle ;
+    plusieurs -> la liste."""
     found = _YEAR_RE.findall(question)
-    if not found:
-        return None
-    unique = list(dict.fromkeys(found))  # preserve order, deduplicate
-    return unique[0] if len(unique) == 1 else unique
+    if found:
+        unique = list(dict.fromkeys(found))  # preserve order, deduplicate
+        return unique[0] if len(unique) == 1 else unique
+    return year
 
 
 def _sources(hits: list[dict]) -> list[dict]:
