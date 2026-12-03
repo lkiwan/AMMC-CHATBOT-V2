@@ -125,8 +125,14 @@ METRIC_ALIASES: dict[str, list[str]] = {
     ],
     "non_current_assets": [
         "actif immobilise", "actif non courant", "actifs non courants",
-        "non-current assets", "fixed assets", "immobilisations",
+        "non-current assets", "fixed assets",
         "actif a long terme",
+        # PAS d'alias « immobilisations » tout court : une ligne
+        # « Immobilisations corporelles » est un MORCEAU de l'actif
+        # non courant, pas son total — et « Produits des cessions
+        # d'immobilisations » n'a rien à voir avec l'actif. L'ancien
+        # alias rangeait ces lignes dans le total (erreur trouvée
+        # aux tests adverses du 3 décembre 2026).
     ],
     "cash": [
         "tresorerie", "disponibilites", "tresorerie et equivalents",
@@ -346,25 +352,30 @@ _STATEMENT_MAP: dict[str, str] = {
 }
 
 
-def normalize_metric_name(raw_label: str) -> str | None:
-    """Traduit un libellé lu dans un rapport vers son nom unique.
+# Pluriels fréquents des libellés : les alias sont écrits au
+# singulier (« charge d'impot ») mais les rapports écrivent souvent
+# le pluriel (« Charges d'impôt sur les bénéfices ») — sans ce
+# secours, ces lignes n'étaient reconnues par personne et l'impôt
+# de plusieurs rapports était perdu en silence.
+_SINGULARS: tuple[tuple[str, str], ...] = (
+    (r"\bcharges\b", "charge"),
+    (r"\bimpots\b", "impot"),
+    (r"\bproduits\b", "produit"),
+    (r"\bactifs\b", "actif"),
+    (r"\bpassifs\b", "passif"),
+    (r"\bdettes\b", "dette"),
+    (r"\bresultats\b", "resultat"),
+    (r"\bbenefices\b", "benefice"),
+)
 
-    Rend le nom unique (ex. 'net_income'), ou None si le libellé
-    n'est pas reconnu. Méthode : d'abord la correspondance exacte ;
-    sinon, on cherche quel alias connu est CONTENU dans le libellé,
-    et le plus long gagne (le plus précis gagne)."""
-    folded = _fold(raw_label)
-    if not folded:
-        return None
 
-    # Exact match
+def _match_label(folded: str) -> str | None:
+    """Le cœur de la reconnaissance : correspondance exacte, sinon
+    l'alias contenu le plus long (le plus précis gagne). Les alias
+    très courts (3 lettres ou moins : PNB, EBE, REX…) sont des
+    sigles — ils ne comptent que comme MOT ENTIER."""
     if folded in _ALIAS_LOOKUP:
         return _ALIAS_LOOKUP[folded]
-
-    # Substring match (longest alias wins).
-    # Les alias très courts (3 lettres ou moins : PNB, EBE, REX…)
-    # sont des sigles — ils ne comptent que comme MOT ENTIER,
-    # jamais comme morceau d'un autre mot.
     best: tuple[int, str] | None = None
     for alias, norm_name in _ALIAS_LOOKUP.items():
         if len(alias) <= 3:
@@ -375,10 +386,30 @@ def normalize_metric_name(raw_label: str) -> str | None:
             continue
         if best is None or len(alias) > best[0]:
             best = (len(alias), norm_name)
+    return best[1] if best else None
 
-    if best:
-        return best[1]
 
+def normalize_metric_name(raw_label: str) -> str | None:
+    """Traduit un libellé lu dans un rapport vers son nom unique.
+
+    Rend le nom unique (ex. 'net_income'), ou None si le libellé
+    n'est pas reconnu. Si aucun alias ne correspond, on réessaie
+    avec le libellé mis au singulier (voir _SINGULARS) : ce secours
+    ne peut pas casser une correspondance existante, il ne sert
+    que lorsqu'on n'avait rien trouvé."""
+    folded = _fold(raw_label)
+    if not folded:
+        return None
+
+    found = _match_label(folded)
+    if found:
+        return found
+
+    singular = folded
+    for pattern, repl in _SINGULARS:
+        singular = re.sub(pattern, repl, singular)
+    if singular != folded:
+        return _match_label(singular)
     return None
 
 

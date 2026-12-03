@@ -112,6 +112,18 @@ class TestParseValueWithUnit:
 
 
 class TestParseNumberDecimalDot:
+    """Le point décimal lu comme une virgule (Étape 11a) et le
+    point des milliers français à un seul point (batterie adverse
+    du 3 décembre : « 944.871 » doit valoir 944 871)."""
+
+    def test_mille(self):
+        assert parse_number("1.234") == 1234.0
+        assert parse_number("944.871") == 944871.0
+
+    def test_decimal_preserved(self):
+        assert parse_number("0.125") == 0.125
+        assert parse_number("3.5") == 3.5
+        assert parse_number("12.50") == 12.5
     """La virgule décimale d'un PDF parfois lue comme un point :
     "17.236.165.00" vaut 17 236 165,00 — pas x100."""
 

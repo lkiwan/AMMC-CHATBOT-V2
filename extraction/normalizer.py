@@ -123,6 +123,9 @@ def parse_number(text: str) -> Optional[float]:
       "17.236.165.00" -> 17236165.0 (le dernier point est la
                           décimale : la virgule du PDF a été lue
                           comme un point — groupes de 3, puis 2)
+      "944.871"      -> 944871.0  (point des milliers français :
+                          un groupe de 3, partie entière courte)
+      "0.125"        -> 0.125     (mais un « 0 » devant = décimale)
       "(125)"        -> -125.0   (parenthèses = négatif)
       "-125"         -> -125.0
       "N/A", "—"     -> None     (pas un nombre)
@@ -194,8 +197,22 @@ def parse_number(text: str) -> Optional[float]:
             else:
                 text = text.replace(" ", "").replace(".", "")
         elif n_dots == 1 and n_commas == 0:
-            # "1245.50" — dot is decimal
-            text = text.replace(" ", "")
+            # "1245.50" — le point est la décimale.
+            # MAIS "944.871" dans un document français = 944 871 :
+            # point des milliers (groupe de 3 après le point, partie
+            # entière courte, jamais « 0 » — « 0.125 » reste une
+            # décimale). Sans ce cas, un capital écrit 944.871 dans
+            # un tableau en milliers sortait 1000 fois trop petit.
+            compact = text.replace(" ", "")
+            head, _, tail = compact.partition(".")
+            if (
+                len(tail) == 3
+                and 1 <= len(head) <= 3
+                and not head.startswith("0")
+            ):
+                text = compact.replace(".", "")
+            else:
+                text = compact
         else:
             # Spaces only as thousands separators, or no separator
             text = text.replace(" ", "").replace(",", "")
