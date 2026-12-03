@@ -130,3 +130,54 @@ class TestShareCapitalVocabulary:
             normalize_metric_name("Capital social ou personnel")
             == "share_capital"
         )
+
+
+class TestAnswerableOnly:
+    """Avec la liste de ce que la base contient, le suggesteur ne
+    propose que des questions répondables."""
+
+    AVAIL_METRICS = {
+        ("cosumar", "revenue", "2025"),
+        ("cosumar", "revenue", "2021"),
+        ("cih_bank", "share_capital", "2021"),
+    }
+
+    def test_metric_year_comes_from_availability(self):
+        # CIH : le capital social n'existe qu'en 2021 -> la
+        # suggestion vise 2021, pas l'année la plus récente (2025).
+        out = suggest_questions(
+            "cap de cih", COMPANIES, available_metrics=self.AVAIL_METRICS
+        )
+        assert out
+        assert all("2021" in q for q in out)
+        assert any("capital social" in q for q in out)
+
+    def test_unavailable_metric_is_never_suggested(self):
+        # Le résultat net n'est dans aucune disponibilité.
+        out = suggest_questions(
+            "resultat net", COMPANIES, available_metrics=self.AVAIL_METRICS
+        )
+        assert out == []
+
+    def test_random_pool_skips_unavailable_companies(self):
+        import random
+
+        out = suggest_questions(
+            "chiffre d'affaires",
+            COMPANIES,
+            rng=random.Random(7),
+            available_metrics=self.AVAIL_METRICS,
+        )
+        assert out
+        assert all("COSUMAR" in q for q in out)
+
+    def test_statement_availability(self):
+        avail = {("cosumar", "bilan", "2021")}
+        out = suggest_questions(
+            "bilan cosumar", COMPANIES, available_statements=avail
+        )
+        assert out and all("2021" in q for q in out)
+        out2 = suggest_questions(
+            "bilan cih", COMPANIES, available_statements=avail
+        )
+        assert out2 == []

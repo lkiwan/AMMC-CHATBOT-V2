@@ -65,6 +65,24 @@ const QUERY_STOP = new Set([
   "donner", "affiche", "montre", "presente",
 ]);
 
+// Marques d'une NON-réponse : une question dont la réponse était
+// un refus ou un échec ne doit JAMAIS être re-proposée en
+// suggestion (vu en vrai : « Quel est le cours de l'action… »,
+// sans réponse possible, revenait dans les suggestions).
+const NON_ANSWERS = [
+  "aucun passage pertinent", "n est pas indique", "pas pu generer",
+  "l information demandee n est pas presente", "ne comporte pas le montant",
+  "n apparait pas", "ne mentionne pas", "aucune donnee",
+  "i m sorry", "l api a retourne une reponse vide",
+  "index introuvable", "aucun passage pertinent trouve",
+];
+
+function wasAnswered(answer) {
+  if (!answer) return true;
+  const a = foldFr(answer).replace(/['’]/g, " ").slice(0, 300);
+  return !NON_ANSWERS.some((m) => a.includes(m));
+}
+
 // Mots génériques des noms de sociétés (ne désignent personne).
 const NAME_STOP = new Set([
   "societe", "maroc", "bank", "banque", "capital", "holding",
@@ -246,6 +264,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
           .split(/[^a-z0-9]+/)
           .filter((t) => t.length >= 3 && !NAME_STOP.has(t));
         hist = qaHistory
+          .filter((h) => wasAnswered(h.answer))
           .map((h) => h.question)
           .filter((q) => {
             if (!q) return false;
@@ -259,6 +278,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
           });
       } else if (contentTokens.length) {
         hist = qaHistory
+          .filter((h) => wasAnswered(h.answer))
           .map((h) => h.question)
           .filter(
             (q) => q && contentTokens.every((t) => foldFr(q).includes(t))

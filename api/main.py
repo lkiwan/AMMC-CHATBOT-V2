@@ -717,19 +717,85 @@ def companies():
     return result
 
 
+_suggest_avail: dict = {"at": 0.0, "metrics": None, "statements": None}
+
+
+def _suggest_availability():
+    """Ce que la base sait RÉPONDRE, pour que le suggesteur ne
+    propose que des questions répondables : les triplets
+    (société, indicateur, année) présents dans financial_metrics
+    (confiance >= 0,40) et (société, état, année) dont l'état
+    structuré a au moins 3 lignes remplies. Cache de 2 minutes.
+    Base éteinte -> (None, None) : aucun filtre, comme avant."""
+    now = time.time()
+    if _suggest_avail["metrics"] is not None and now - _suggest_avail["at"] < 120:
+        return _suggest_avail["metrics"], _suggest_avail["statements"]
+    try:
+        from api.statement_tables import _STATEMENTS as _SPECS
+        from db.models import Company, FinancialMetric, Report
+        from db.session import SessionLocal
+
+        db = SessionLocal()
+        try:
+            names = {c.id: c.normalized_name for c in db.query(Company).all()}
+            metrics = {
+                (names.get(cid), metric, str(year))
+                for cid, metric, year in db.query(
+                    FinancialMetric.company_id,
+                    FinancialMetric.normalized_metric_name,
+                    FinancialMetric.year,
+                )
+                .filter(
+                    FinancialMetric.value.isnot(None),
+                    FinancialMetric.confidence >= 0.4,
+                )
+                .distinct()
+                .all()
+                if names.get(cid)
+            }
+            statements: set[tuple[str, str, str]] = set()
+            reports = db.query(Report).all()
+            for report in reports:
+                norm = names.get(report.company_id)
+                if not norm:
+                    continue
+                for spec in _SPECS:
+                    statement = getattr(report, spec["relation"])
+                    if statement is None:
+                        continue
+                    filled = sum(
+                        1
+                        for attr, _label in spec["fields"]
+                        if getattr(statement, attr) is not None
+                    )
+                    if filled >= 3:
+                        statements.add((norm, spec["kind"], str(report.year)))
+        finally:
+            db.close()
+    except Exception:
+        return None, None
+    _suggest_avail.update(at=now, metrics=metrics, statements=statements)
+    return metrics, statements
+
+
 @app.get("/api/suggest")
 def suggest(q: str = "", company: str = "", year: str = ""):
     """Suggestions de questions pendant la frappe : questions
     complètes construites avec les sociétés et années réelles
     (voir api/suggest.py — aucun modèle de langage). Si une
     société est sélectionnée dans la barre latérale, elle est
-    transmise ici et les suggestions ne parlent que d'elle."""
+    transmise ici et les suggestions ne parlent que d'elle.
+    Seules les questions répondables sont proposées (la base
+    décide : voir _suggest_availability)."""
+    metrics, statements = _suggest_availability()
     return {
         "suggestions": suggest_questions(
             q,
             companies(),
             focus_company=company or None,
             focus_year=year or None,
+            available_metrics=metrics,
+            available_statements=statements,
         )
     }
 

@@ -46,6 +46,17 @@ fini (« cosum » → « cosumar »), la phrase de l'indicateur est
 complétée (« capital » → « capital social »), et la société et
 l'année manquantes sont ajoutées à la fin. Les autres questions
 proposées viennent ensuite.
+
+QUE DES QUESTIONS RÉPONDABLES :
+-------------------------------
+Si l'appelant fournit ce que la base contient réellement
+(available_metrics / available_statements : les triplets
+(société, indicateur ou état, année) présents dans PostgreSQL),
+le suggesteur ne propose QUE des questions auxquelles le système
+sait répondre — jamais un « cours de l'action » (absent des
+rapports), jamais un indicateur non extrait pour cette société
+et cette année. Sans ces listes (base éteinte), il retombe sur
+les années des rapports, comme avant.
 """
 
 import difflib
@@ -76,6 +87,11 @@ _STATEMENTS: list[tuple[str, str]] = [
     ("flux", "le tableau de flux de trésorerie"),
     ("cpc", "le compte de produits et charges"),
 ]
+
+# Correspondances phrase <-> nom normalisé / genre d'état, pour le
+# filtre « questions répondables » (voir le docstring du module).
+_PHRASE_TO_NORM = {phrase: norm for norm, phrase, _ in _METRICS}
+_STATEMENT_KIND = {phrase: key for key, phrase in _STATEMENTS}
 
 # Mots qui annoncent une demande de présentation de la société.
 _PRESENTATION_WORDS = {"presente", "presentation", "activite", "apercu", "decouvrir"}
@@ -266,6 +282,8 @@ def suggest_questions(
     focus_company: str | None = None,
     focus_year: str | None = None,
     rng: random.Random | None = None,
+    available_metrics: set[tuple[str, str, str]] | None = None,
+    available_statements: set[tuple[str, str, str]] | None = None,
 ) -> list[str]:
     """Propose jusqu'à `limit` questions complètes à partir du
     texte en cours de frappe et des sociétés réellement indexées
@@ -305,16 +323,43 @@ def suggest_questions(
     out: list[str] = []
     main_company: dict | None = None
 
-    def add(q: str) -> None:
-        if q not in out:
+    def add(q: str | None) -> None:
+        if q and q not in out:
             out.append(q)
 
-    def metric_q(company: dict, phrase: str) -> str:
-        year = _latest_year(company, wanted_year)
+    def _avail_years(
+        avail: set[tuple[str, str, str]] | None, company: dict, item: str | None
+    ) -> set[str] | None:
+        """Les années où (société, indicateur/état) existe vraiment
+        dans la base ; None = pas de filtre (base inconnue)."""
+        if avail is None or item is None:
+            return None
+        norm = company.get("company_normalized", "")
+        return {y for (c, i, y) in avail if c == norm and i == item}
+
+    def _pick_year(company: dict, avail_years: set[str] | None) -> str | None:
+        if avail_years is None:
+            return _latest_year(company, wanted_year)
+        if wanted_year and str(wanted_year) in avail_years:
+            return str(wanted_year)
+        return max(avail_years) if avail_years else None
+
+    def metric_q(company: dict, phrase: str) -> str | None:
+        year = _pick_year(
+            company,
+            _avail_years(available_metrics, company, _PHRASE_TO_NORM.get(phrase)),
+        )
+        if year is None:
+            return None
         return f"Quel est {phrase} {_de(company.get('company', ''))} en {year} ?"
 
-    def statement_q(company: dict, phrase: str) -> str:
-        year = _latest_year(company, wanted_year)
+    def statement_q(company: dict, phrase: str) -> str | None:
+        year = _pick_year(
+            company,
+            _avail_years(available_statements, company, _STATEMENT_KIND.get(phrase)),
+        )
+        if year is None:
+            return None
         return f"Donne-moi {phrase} {_de(company.get('company', ''))} en {year}"
 
     def presentation_q(company: dict) -> str:
@@ -353,16 +398,30 @@ def suggest_questions(
     elif metric:
         # Indicateur sans société : tirage au hasard parmi les
         # sociétés indexées — la liste varie au lieu de retomber
-        # toujours sur les mêmes noms.
-        pool = rng.sample(companies, min(3, len(companies)))
+        # toujours sur les mêmes noms. On tire large : avec le
+        # filtre « répondable », certaines sociétés n'ont pas
+        # l'indicateur et sont sautées.
+        pool = rng.sample(companies, min(6, len(companies)))
         main_company = pool[0] if pool else None
+        added = 0
         for company in pool:
+            before = len(out)
             add(metric_q(company, metric[1]))
+            if len(out) > before:
+                added += 1
+                if added >= 3:
+                    break
     elif statement:
-        pool = rng.sample(companies, min(3, len(companies)))
+        pool = rng.sample(companies, min(6, len(companies)))
         main_company = pool[0] if pool else None
+        added = 0
         for company in pool:
+            before = len(out)
             add(statement_q(company, statement))
+            if len(out) > before:
+                added += 1
+                if added >= 3:
+                    break
 
     result = out[:limit]
 
@@ -379,12 +438,32 @@ def suggest_questions(
                 comp = q  # une suggestion continue déjà le texte
                 break
         if comp is None:
-            comp = _build_completion(
-                text,
-                main_company,
-                metric,
-                _latest_year(main_company, wanted_year),
-            )
+            # L'année de la continuation doit elle aussi être
+            # répondable : si l'indicateur n'existe pas pour la
+            # société principale, pas de continuation mensongère.
+            if metric:
+                comp_year = _pick_year(
+                    main_company,
+                    _avail_years(available_metrics, main_company, metric[0]),
+                )
+            elif statement:
+                comp_year = _pick_year(
+                    main_company,
+                    _avail_years(
+                        available_statements,
+                        main_company,
+                        _STATEMENT_KIND.get(statement),
+                    ),
+                )
+            else:
+                comp_year = _latest_year(main_company, wanted_year)
+            if comp_year is not None:
+                comp = _build_completion(
+                    text,
+                    main_company,
+                    metric,
+                    comp_year,
+                )
         if comp and comp not in result and _fold(comp) != ft:
             result = [comp] + [r for r in result if r != comp][: limit - 1]
     return result
