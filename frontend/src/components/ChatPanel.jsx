@@ -21,19 +21,29 @@ function getDemoMsgsUsed() {
   return parseInt(localStorage.getItem(DEMO_MSG_KEY) || "0", 10);
 }
 
-const SUGGESTIONS_DEFAULT = [
-  "Quel est le résultat net de l'exercice ?",
-  "Quels sont les principaux actionnaires ?",
-  "Quel est le total du bilan ?",
-  "Quelle est la stratégie de développement ?",
-];
-
-const SUGGESTIONS_BANK = [
-  "Quel est le produit net bancaire ?",
-  "Quels sont les principaux actionnaires ?",
-  "Quel est le coefficient d'exploitation ?",
-  "Quelles sont les perspectives de croissance ?",
-];
+// Exemples affichés à l'accueil du chat : une question COMPLÈTE par
+// type de réponse (société + indicateur + année), cliquable. Ils
+// apprennent le bon format à l'utilisateur, et chacun déclenche la
+// voie qu'il illustre : chiffre direct, tableau complet servi depuis
+// la base, ou réponse rédigée avec sources.
+function buildExamples(company, year, isBank) {
+  return [
+    {
+      tag: "Chiffre direct",
+      q: isBank
+        ? `Quel est le produit net bancaire de ${company} en ${year} ?`
+        : `Quel est le chiffre d'affaires de ${company} en ${year} ?`,
+    },
+    {
+      tag: "Tableau complet",
+      q: `Donne-moi le tableau de flux de trésorerie de ${company} en ${year}`,
+    },
+    {
+      tag: "Réponse rédigée",
+      q: `Quels sont les principaux risques présentés par ${company} dans son rapport ${year} ?`,
+    },
+  ];
+}
 
 function useAutoGrow() {
   const ref = useRef(null);
@@ -75,7 +85,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
   const [expandedIdx, setExpandedIdx] = useState(null);
 
   const isBank = sector?.toLowerCase().includes("banque") || sector?.toLowerCase().includes("assur");
-  const suggestions = isBank ? SUGGESTIONS_BANK : SUGGESTIONS_DEFAULT;
+  const suggestions = buildExamples(companyName || "COSUMAR", year || 2021, isBank);
 
   // Persist history to localStorage whenever it changes
   useEffect(() => {
@@ -299,12 +309,15 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
             <p className="chat-welcome-sub">
               {companyName
                 ? `Posez une question sur les rapports de ${companyName}${year ? ` (${year})` : ""}.`
-                : "Posez une question sur l'ensemble des 70 entreprises indexées."}
+                : "Posez une question sur l'ensemble des 102 entreprises indexées."}
+            </p>
+            <p className="suggestions-hint">
+              Format efficace : une société + un indicateur + une année. Cliquez un exemple pour l'essayer :
             </p>
             <div className="suggestions">
               {suggestions.map((s) => (
-                <button key={s} className="chip" onClick={() => submit(s)}>
-                  {s}
+                <button key={s.q} className="chip" onClick={() => submit(s.q)}>
+                  <span className="chip-tag">{s.tag}</span> {s.q}
                 </button>
               ))}
             </div>
@@ -561,7 +574,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
               ref={textRef}
               rows={1}
               value={input}
-              placeholder={`Question sur ${companyName || "tous les rapports"}…`}
+              placeholder={`Ex. : Quel est le résultat net de ${companyName || "COSUMAR"} en ${year || 2021} ?`}
               onInput={grow}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
