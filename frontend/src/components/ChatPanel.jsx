@@ -183,6 +183,19 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     }, 50);
   };
 
+  // Un clic sur un exemple ne l'envoie PAS : il le dépose dans la
+  // case de saisie, où l'utilisateur peut le modifier (changer la
+  // société ou l'année) ou l'envoyer tel quel avec Entrée.
+  const fillExample = (q) => {
+    setInput(q);
+    setTimeout(() => {
+      if (textRef.current) {
+        textRef.current.focus();
+        grow();
+      }
+    }, 50);
+  };
+
   const submit = async (text) => {
     const question = (text ?? input).trim();
     if (!question || busy) return;
@@ -356,11 +369,11 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                 : "Posez une question sur l'ensemble des 102 entreprises indexées."}
             </p>
             <p className="suggestions-hint">
-              Format efficace : une société + un indicateur + une année. Cliquez un exemple pour l'essayer :
+              Format efficace : une société + un indicateur + une année. Cliquez un exemple pour le déposer dans la case — modifiez-le ou envoyez-le tel quel :
             </p>
             <div className="suggestions">
               {suggestions.map((s) => (
-                <button key={s.q} className="chip" onClick={() => submit(s.q)}>
+                <button key={s.q} className="chip" onClick={() => fillExample(s.q)}>
                   <span className="chip-tag">{s.tag}</span> {s.q}
                 </button>
               ))}
