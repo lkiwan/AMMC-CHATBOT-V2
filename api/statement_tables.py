@@ -1,0 +1,282 @@
+"""Le mode tableau du chat — les états financiers servis depuis
+PostgreSQL, sans passer par le modèle de langage.
+
+POURQUOI CE FICHIER EXISTE
+--------------------------
+Quand un utilisateur demande « donne-moi le tableau de flux de
+trésorerie de COSUMAR en 2021 », le chemin normal du chat échoue :
+le modèle ne reçoit que 4 extraits de texte, coupés à 1 500
+caractères, où le tableau est APLATI (les colonnes disparaissent,
+les chiffres se suivent sans alignement). Lui demander de recracher
+le tableau entier, c'est lui demander de deviner quel chiffre va
+dans quelle colonne — il préfère ne rien répondre, et l'utilisateur
+voit « Le modèle n'a pas pu générer de réponse ».
+
+Pourtant, le tableau existe déjà, propre et aligné : l'extraction
+financière (étape 5) a rangé les états de synthèse dans PostgreSQL
+— bilan, compte de produits et charges, flux de trésorerie — une
+ligne par poste, avec l'unité et la page source.
+
+LA RÈGLE DU MODE TABLEAU
+------------------------
+La question doit remplir TROIS conditions, sinon ce fichier ne
+rend rien (None) et le chat suit son chemin normal :
+1. un INTENTION de tableau : le mot « tableau », ou un verbe de
+   demande (« donne », « montre », « affiche »…) ;
+2. un ÉTAT nommé : flux de trésorerie, bilan, ou compte de
+   produits et charges (CPC) ;
+3. une SOCIÉTÉ identifiée (le chat la devine depuis la question).
+L'année vient de la question ; sans année, on prend l'année la
+plus récente qui a un état en base.
+
+Les chiffres sont recopiés tels quels depuis la base — le modèle
+ne les touche pas, ne les recalcule pas. Chaque état garde son
+unité d'origine (MAD, milliers de MAD = KMAD, millions = MMAD).
+
+Si la base est éteinte ou l'état absent, on rend None en silence :
+le chat ne doit jamais mourir à cause de ce détour.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from db.models import BalanceSheet, CashFlow, Company, FinancialMetric, IncomeStatement, Report
+from db.session import SessionLocal
+
+# Les mots qui signalent « je veux LE tableau », pas juste un chiffre.
+_REQUEST_MARKERS = (
+    "tableau", "donne", "donner", "montre", "montrer", "affiche",
+    "afficher", "presente", "presenter", "etats de synthese",
+    "etat de synthese",
+)
+
+# Les trois états, dans l'ordre où on les cherche dans la question.
+# Pour chacun : les mots qui le désignent, le titre affiché, la
+# relation SQLAlchemy sur le rapport, et les lignes à afficher
+# (attribut en base -> libellé français), dans l'ordre du document.
+_STATEMENTS = (
+    {
+        "kind": "flux",
+        "keywords": ("flux de tresorerie", "tableau de flux", "cash flow",
+                     "cashflow", "flux de liquidites"),
+        "title": "Tableau de flux de trésorerie",
+        "relation": "cash_flow",
+        "fields": (
+            ("operating_cash_flow", "Flux de trésorerie liés à l'exploitation"),
+            ("investing_cash_flow", "Flux de trésorerie liés à l'investissement"),
+            ("financing_cash_flow", "Flux de trésorerie liés au financement"),
+            ("capex", "Dépenses d'investissement (CAPEX)"),
+            ("free_cash_flow", "Flux de trésorerie disponible"),
+            ("net_change_in_cash", "Variation de la trésorerie"),
+        ),
+    },
+    {
+        "kind": "cpc",
+        "keywords": ("produits et charges", "compte de resultat",
+                     "compte de produits"),
+        "title": "Compte de produits et charges",
+        "relation": "income_statement",
+        "fields": (
+            ("revenue", "Chiffre d'affaires"),
+            ("net_banking_income", "Produit net bancaire"),
+            ("cost_of_revenue", "Coût des ventes"),
+            ("gross_profit", "Marge brute"),
+            ("operating_income", "Résultat d'exploitation"),
+            ("ebitda", "EBITDA"),
+            ("finance_result", "Résultat financier"),
+            ("profit_before_tax", "Résultat avant impôts"),
+            ("income_tax", "Impôt sur les sociétés"),
+            ("net_income", "Résultat net"),
+            ("net_income_group_share", "Résultat net — part du groupe"),
+            ("minority_interests", "Intérêts minoritaires"),
+        ),
+    },
+    {
+        "kind": "bilan",
+        "keywords": ("bilan",),
+        "title": "Bilan",
+        "relation": "balance_sheet",
+        "fields": (
+            ("total_assets", "Total de l'actif"),
+            ("non_current_assets", "Actif non courant"),
+            ("current_assets", "Actif courant"),
+            ("inventory", "Stocks"),
+            ("receivables", "Créances"),
+            ("cash", "Trésorerie et équivalents de trésorerie"),
+            ("equity", "Capitaux propres"),
+            ("minority_interests_bs", "Intérêts minoritaires"),
+            ("non_current_liabilities", "Passif non courant"),
+            ("current_liabilities", "Passif courant"),
+            ("debt", "Dette financière"),
+            ("total_liabilities", "Total du passif"),
+        ),
+    },
+)
+
+_UNIT_LABELS = {"MAD": "MAD", "KMAD": "milliers de MAD", "MMAD": "millions de MAD"}
+
+
+def _fold(text: str) -> str:
+    """Minuscules sans accents : « trésorerie » devient « tresorerie »,
+    pour comparer la question aux mots-clés sans faute d'accent."""
+    return unicodedata.normalize("NFD", text).encode("ascii", "ignore").decode().lower()
+
+
+def detect_statement_kind(question: str) -> dict | None:
+    """La question demande-t-elle un état complet ? Rend la fiche de
+    l'état (voir _STATEMENTS), ou None si ce n'est pas une demande
+    de tableau. Exemple : « Donne-moi le tableau de flux de
+    trésorerie de COSUMAR en 2021 » -> la fiche « flux »."""
+    folded = _fold(question)
+    if not any(marker in folded for marker in _REQUEST_MARKERS):
+        return None
+    for spec in _STATEMENTS:
+        if any(kw in folded for kw in spec["keywords"]):
+            return spec
+    if re.search(r"\bcpc\b", folded):
+        return _STATEMENTS[1]
+    return None
+
+
+def _fmt(value) -> str:
+    """Un nombre à la française : 12155.3 -> « 12 155,3 »,
+    764.0 -> « 764 », -580.7 -> « -580,7 »."""
+    v = float(value)
+    sign = "-" if v < 0 else ""
+    v = abs(v)
+    whole = int(v)
+    cents = round((v - whole) * 100)
+    if cents == 100:
+        whole += 1
+        cents = 0
+    grouped = f"{whole:,}".replace(",", " ")
+    if cents == 0:
+        return f"{sign}{grouped}"
+    return f"{sign}{grouped},{cents:02d}".rstrip("0")
+
+
+def _wanted_year(year) -> int | None:
+    """L'année demandée, qu'elle arrive en texte (« 2021 »), en
+    liste ([« 2021 »]) ou déjà en nombre. None si pas d'année."""
+    if year is None:
+        return None
+    if isinstance(year, (list, tuple)):
+        year = year[0] if year else None
+        if year is None:
+            return None
+    try:
+        return int(str(year))
+    except (TypeError, ValueError):
+        return None
+
+
+def _find_company(db, normalized: str) -> Company | None:
+    """Retrouve la société en base depuis son nom normalisé du chat
+    (« cosumar »). Si l'égalité exacte échoue, on compare en
+    ignorant underscores et espaces (« attijariwafa_bank » contre
+    « attijariwafabank ») — les deux mondes n'écrivent pas toujours
+    le nom de la même façon."""
+    company = (
+        db.query(Company)
+        .filter(Company.normalized_name == normalized)
+        .first()
+    )
+    if company is not None:
+        return company
+    target = normalized.replace("_", "").replace(" ", "")
+    for candidate in db.query(Company).all():
+        if candidate.normalized_name.replace("_", "").replace(" ", "") == target:
+            return candidate
+    return None
+
+
+def statement_answer(question: str, company_normalized: str | None,
+                     year=None) -> tuple[str, list[dict]] | None:
+    """Le point d'entrée, appelé par api/chat.py AVANT la recherche
+    texte. Rend (texte markdown du tableau, sources) si la question
+    est une demande de tableau ET que l'état existe en base ;
+    None dans tous les autres cas (le chat continue normalement)."""
+    spec = detect_statement_kind(question)
+    if spec is None or not company_normalized:
+        return None
+    try:
+        return _build_answer(spec, company_normalized, _wanted_year(year))
+    except Exception as exc:  # base éteinte, table absente, etc.
+        print(f"[mode tableau] indisponible ({type(exc).__name__}: {exc})")
+        return None
+
+
+def _build_answer(spec: dict, company_normalized: str,
+                  wanted: int | None) -> tuple[str, list[dict]] | None:
+    db = SessionLocal()
+    try:
+        company = _find_company(db, company_normalized)
+        if company is None:
+            return None
+        reports = (
+            db.query(Report)
+            .filter(Report.company_id == company.id)
+            .order_by(Report.year.desc())
+            .all()
+        )
+        # L'année demandée d'abord, puis les plus récentes.
+        if wanted is not None:
+            reports.sort(key=lambda r: r.year != wanted)
+        for report in reports:
+            statement = getattr(report, spec["relation"])
+            if statement is None:
+                continue
+            rows = [
+                (label, getattr(statement, attr))
+                for attr, label in spec["fields"]
+                if getattr(statement, attr) is not None
+            ]
+            if not rows:
+                continue
+            return _render(spec, company, report, statement, rows, db)
+        return None
+    finally:
+        db.close()
+
+
+def _render(spec: dict, company: Company, report: Report, statement,
+            rows: list[tuple[str, object]], db) -> tuple[str, list[dict]]:
+    unit = _UNIT_LABELS.get(statement.unit or "MAD", statement.unit or "MAD")
+    lines = [
+        f"### {spec['title']} — {company.name} ({report.year})",
+        "",
+        f"| Ligne | Montant ({unit}) |",
+        "| --- | --- |",
+    ]
+    lines += [f"| {label} | {_fmt(value)} |" for label, value in rows]
+    if spec["kind"] == "bilan" and statement.balance_check_passed is False:
+        lines += [
+            "",
+            "⚠ Le contrôle d'équilibre (actif = passif) n'a pas été "
+            "validé pour cet état : chiffres à vérifier dans le PDF.",
+        ]
+
+    page = statement.source_page
+    if not page:
+        metric = (
+            db.query(FinancialMetric)
+            .filter(FinancialMetric.report_id == report.id,
+                    FinancialMetric.source_page.isnot(None))
+            .first()
+        )
+        page = metric.source_page if metric else 1
+    stem = report.chroma_stem or f"{company.normalized_name}_{report.year}"
+    lines += [
+        "",
+        f"Données structurées extraites du rapport annuel {report.year} "
+        f"(p.{page}) — chiffres recopiés de la base, sans calcul du modèle.",
+    ]
+    sources = [{
+        "label": f"{company.name}, p.{page}",
+        "page": page,
+        "report": stem,
+        "year": str(report.year),
+        "url": report.source_url or "",
+    }]
+    return "\n".join(lines), sources

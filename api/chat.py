@@ -26,6 +26,13 @@ C'est le fichier le plus important du projet. Il contient :
    les passages trouvés, en le disant clairement.
    _dedup protège d'un défaut connu : une réponse répétée deux
    fois à l'identique est coupée en deux.
+5. LE MODE TABLEAU (api/statement_tables.py) : si la question
+   demande un état complet (« donne-moi le tableau de flux de
+   trésorerie de COSUMAR en 2021 »), la réponse vient des tables
+   structurées de PostgreSQL, chiffres exacts, SANS passer par le
+   modèle — un tableau ne tient pas dans des extraits de 1 500
+   caractères aplatis. Ce détour est essayé en premier ; s'il ne
+   rend rien, le chemin normal ci-dessus prend le relais.
 
 Le corpus entier des morceaux est gardé en mémoire (corpus()) et
 les métadonnées du scraper sont lues une fois puis mises en cache ;
@@ -43,6 +50,8 @@ from openai import OpenAI
 
 from config import (CHROMA_DIR, CHUNKS_DIR, GLOBAL_COLLECTION, HISTORY_LIMIT,
                     LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, TOP_K)
+
+from api.statement_tables import statement_answer
 
 _YEAR_RE = re.compile(r"\b(20\d{2}|19\d{2})\b")
 _META_STOP = {"du", "de", "la", "le", "les", "des", "au", "aux", "sa", "spa", "sca",
@@ -401,6 +410,15 @@ def answer_stream(
     year: str | None = None,
     sector: str | None = None,
 ):
+    # Mode tableau d'abord : un état complet demandé nommément est
+    # servi depuis PostgreSQL, sans le modèle (voir le point 5).
+    table = statement_answer(
+        question, _resolve_company(question, company), _resolve_year(question, year)
+    )
+    if table is not None:
+        yield table
+        return
+
     collection = load_store()
     if collection is None:
         yield ("Index introuvable. Lancez d'abord : python main.py index", [])
@@ -444,6 +462,17 @@ def answer_stream_tokens(
     Les sources sont None pendant le flux, et arrivent avec
     l'événement final — c'est elle qui fait l'effet « écrit en
     direct » sur le site."""
+    # Mode tableau d'abord, comme dans answer_stream : le tableau
+    # part en un seul morceau, puis les sources ferment le flux.
+    table = statement_answer(
+        question, _resolve_company(question, company), _resolve_year(question, year)
+    )
+    if table is not None:
+        text, sources = table
+        yield (text, None)
+        yield ("", sources)
+        return
+
     collection = load_store()
     if collection is None:
         yield ("Index introuvable. Lancez d'abord : python main.py index", [])
