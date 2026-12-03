@@ -69,9 +69,23 @@ def fake_db(monkeypatch):
         financing_cash_flow=-151.0, net_change_in_cash=1152.0,
         source_page=84, confidence=1.0,
     ))
+    # Un rapport 2024 dont le flux est un reste partiel (1 ligne) :
+    # il ne doit jamais être servi comme un tableau.
+    report24 = Report(company_id=company.id, year=2024, chroma_stem="cosumar_2024")
+    db.add(report24)
+    db.flush()
+    db.add(CashFlow(
+        report_id=report24.id, company_id=company.id, year=2024, unit="MMAD",
+        capex=154.1, source_page=105, confidence=0.8,
+    ))
     db.commit()
     db.close()
     monkeypatch.setattr(st, "SessionLocal", factory)
+    monkeypatch.setattr(
+        st, "_pdf_url",
+        lambda stem: "https://www.ammc.ma/cosumar_2021.pdf"
+        if stem == "cosumar_2021" else "",
+    )
     return factory
 
 
@@ -105,3 +119,28 @@ class TestStatementAnswer:
         assert st.statement_answer(
             "Montre-moi le tableau du bilan de COSUMAR en 2021", "cosumar", "2021"
         ) is None
+
+    def test_partial_statement_is_not_served(self, fake_db):
+        # 2024 n'a qu'une ligne (CAPEX) : pas un tableau.
+        assert st.statement_answer(
+            "Donne-moi le tableau de flux de trésorerie de COSUMAR en 2024",
+            "cosumar", "2024",
+        ) is None
+
+    def test_no_year_skips_partial_and_serves_latest_full(self, fake_db):
+        # Sans année : 2024 (partiel) est sauté, 2021 (complet) servi.
+        result = st.statement_answer(
+            "Donne-moi le tableau de flux de trésorerie de COSUMAR", "cosumar", None
+        )
+        assert result is not None
+        text, _ = result
+        assert "(2021)" in text
+
+    def test_source_url_is_the_pdf_url(self, fake_db):
+        result = st.statement_answer(
+            "Donne-moi le tableau de flux de trésorerie de COSUMAR en 2021",
+            "cosumar", "2021",
+        )
+        assert result is not None
+        _, sources = result
+        assert sources[0]["url"] == "https://www.ammc.ma/cosumar_2021.pdf"

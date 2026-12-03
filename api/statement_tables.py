@@ -27,7 +27,10 @@ rend rien (None) et le chat suit son chemin normal :
    produits et charges (CPC) ;
 3. une SOCIÉTÉ identifiée (le chat la devine depuis la question).
 L'année vient de la question ; sans année, on prend l'année la
-plus récente qui a un état en base.
+plus récente qui a un état en base. Si une année EST demandée,
+on ne sert QUE cette année-là — jamais une autre en silence.
+Et un état de moins de 3 lignes remplies n'est pas servi : c'est
+un reste d'extraction partielle, pas un tableau.
 
 Les chiffres sont recopiés tels quels depuis la base — le modèle
 ne les touche pas, ne les recalcule pas. Chaque état garde son
@@ -43,6 +46,10 @@ import unicodedata
 
 from db.models import BalanceSheet, CashFlow, Company, FinancialMetric, IncomeStatement, Report
 from db.session import SessionLocal
+
+# En dessous de 3 lignes remplies, l'« état » en base est un reste
+# d'extraction partielle — on ne le sert pas comme un tableau.
+_MIN_ROWS = 3
 
 # Les mots qui signalent « je veux LE tableau », pas juste un chiffre.
 _REQUEST_MARKERS = (
@@ -220,9 +227,11 @@ def _build_answer(spec: dict, company_normalized: str,
             .order_by(Report.year.desc())
             .all()
         )
-        # L'année demandée d'abord, puis les plus récentes.
+        # Année demandée = cette année-là seulement, jamais une
+        # autre servie en silence. Sans année : de la plus récente
+        # à la plus ancienne (ordre de la requête ci-dessus).
         if wanted is not None:
-            reports.sort(key=lambda r: r.year != wanted)
+            reports = [r for r in reports if r.year == wanted]
         for report in reports:
             statement = getattr(report, spec["relation"])
             if statement is None:
@@ -232,12 +241,21 @@ def _build_answer(spec: dict, company_normalized: str,
                 for attr, label in spec["fields"]
                 if getattr(statement, attr) is not None
             ]
-            if not rows:
+            if len(rows) < _MIN_ROWS:
                 continue
             return _render(spec, company, report, statement, rows, db)
         return None
     finally:
         db.close()
+
+
+def _pdf_url(stem: str) -> str:
+    """L'adresse du PDF d'un rapport, depuis les métadonnées du
+    scraper (document_url) — la même que celle des sources du chat
+    normal. Import à l'intérieur : build_index tire chromadb et
+    pdfplumber, on ne les charge que si un tableau est servi."""
+    from extraction.build_index import load_scraper_meta
+    return load_scraper_meta().get(stem, {}).get("document_url", "")
 
 
 def _render(spec: dict, company: Company, report: Report, statement,
@@ -272,11 +290,15 @@ def _render(spec: dict, company: Company, report: Report, statement,
         f"Données structurées extraites du rapport annuel {report.year} "
         f"(p.{page}) — chiffres recopiés de la base, sans calcul du modèle.",
     ]
+    # L'adresse du PDF vient de _pdf_url (métadonnées du scraper) :
+    # reports.source_url pointe vers la page de l'émetteur chez
+    # l'AMMC, pas vers le PDF, et la visionneuse échouerait dessus.
+    url = _pdf_url(stem) or report.source_url or ""
     sources = [{
         "label": f"{company.name}, p.{page}",
         "page": page,
         "report": stem,
         "year": str(report.year),
-        "url": report.source_url or "",
+        "url": url,
     }]
     return "\n".join(lines), sources
