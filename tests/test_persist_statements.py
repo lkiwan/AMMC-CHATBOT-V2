@@ -15,9 +15,11 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from db.models import Base, CashFlow, Company, Report
+from db.models import Base, CashFlow, Company, FinancialMetric, Report
 from extraction.extract_financial_data import persist_result
-from extraction.financial_extractor import ExtractedStatement, ExtractionResult
+from extraction.financial_extractor import (
+    ExtractedMetric, ExtractedStatement, ExtractionResult,
+)
 
 
 @pytest.fixture()
@@ -89,3 +91,37 @@ class TestStatementMerge:
         assert float(row.operating_cash_flow) == 2073.2
         assert float(row.investing_cash_flow) == -271.6
         assert float(row.financing_cash_flow) == -649.5
+
+
+class TestLongTextGuard:
+    """Un libellé géant (paragraphe collé par pdfplumber) ne doit
+    plus tuer le rapport : les textes sont tronqués aux bornes des
+    colonnes (300 / 200 / 50) avant insertion. C'était la cause
+    unique des 14 derniers rapports en échec (2026-12-03)."""
+
+    def test_oversized_texts_are_truncated(self, session):
+        db, report = session
+        metric = ExtractedMetric(
+            metric_name="X" * 500,
+            normalized_name="revenue",
+            metric_category="revenue",
+            statement_type="income_statement",
+            year=2021,
+            raw_value="9" * 400,
+            value=123.0,
+            unit="M" * 80,
+            confidence=0.9,
+        )
+        result = ExtractionResult(
+            pdf_path="x.pdf", file_hash="h", page_count=10,
+            ocr_required=False, ocr_reason="",
+            extraction_status="completed", metrics=[metric],
+            statements={}, extraction_quality=0.9,
+        )
+        persist_result(db, report, result)
+        db.commit()
+        row = db.query(FinancialMetric).one()
+        assert len(row.metric_name) == 300
+        assert len(row.raw_value) == 200
+        assert len(row.unit) == 50
+        assert float(row.value) == 123.0

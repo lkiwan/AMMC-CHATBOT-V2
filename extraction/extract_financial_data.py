@@ -70,6 +70,17 @@ def persist_result(db, report: Report, result: ExtractionResult) -> None:
 
     company_id = report.company_id
 
+    # Garde-fou textes trop longs (ajouté le 2026-12-03) : les colonnes
+    # metric_name (300), raw_value (200) et unit (50) sont bornées.
+    # Quand pdfplumber colle un paragraphe entier dans la case
+    # « libellé », l'insertion dépassait la borne et PostgreSQL
+    # annulait TOUT le rapport (StringDataRightTruncation) — c'était
+    # la cause unique des 14 derniers rapports en échec. On tronque
+    # le texte de provenance ; le nom normalisé, lui, est court par
+    # construction et n'est jamais touché.
+    def _trunc(s, n):
+        return s[:n] if isinstance(s, str) and len(s) > n else s
+
     # Garde-fou valeurs monstres (ajouté le 2026-12-02) : les colonnes
     # NUMERIC(20, 4) refusent toute valeur ≥ 10^16, et le critère
     # « plausible » de la confiance (borne 10^15) n'est qu'un signal
@@ -100,9 +111,9 @@ def persist_result(db, report: Report, result: ExtractionResult) -> None:
         )
         if existing:
             if m.confidence > existing.confidence:
-                existing.raw_value         = m.raw_value
+                existing.raw_value         = _trunc(m.raw_value, 200)
                 existing.value             = m.value
-                existing.unit              = m.unit
+                existing.unit              = _trunc(m.unit, 50)
                 existing.confidence        = m.confidence
                 existing.validation_warning = m.validation_warning
             continue
@@ -111,13 +122,13 @@ def persist_result(db, report: Report, result: ExtractionResult) -> None:
             company_id             = company_id,
             report_id              = report.id,
             year                   = m.year,
-            metric_name            = m.metric_name,
+            metric_name            = _trunc(m.metric_name, 300),
             normalized_metric_name = m.normalized_name,
             metric_category        = m.metric_category,
             statement_type         = m.statement_type,
-            raw_value              = m.raw_value,
+            raw_value              = _trunc(m.raw_value, 200),
             value                  = m.value,
-            unit                   = m.unit,
+            unit                   = _trunc(m.unit, 50),
             currency               = m.currency,
             source_page            = m.source_page,
             source_text            = m.source_text,
