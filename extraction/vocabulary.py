@@ -87,9 +87,14 @@ METRIC_ALIASES: dict[str, list[str]] = {
         "resultat courant avant impots", "rcai",
     ],
     "income_tax": [
-        "impots sur le resultat", "impot sur les societes", "is",
+        "impots sur le resultat", "impot sur les societes",
         "charge d impot", "income tax", "tax expense",
         "impot sur le revenu",
+        # L'abréviation « IS » seule a été RETIRÉE : en recherche par
+        # contenu, « is » se trouve dans amortISsements, provISions,
+        # immobilISations — des dotations devenaient des impôts
+        # (constaté sur COSUMAR 2022, p.90). Les formes complètes
+        # ci-dessus couvrent les vrais libellés d'impôt.
     ],
     "net_income": [
         "resultat net", "benefice net", "profit net",
@@ -347,12 +352,20 @@ def normalize_metric_name(raw_label: str) -> str | None:
     if folded in _ALIAS_LOOKUP:
         return _ALIAS_LOOKUP[folded]
 
-    # Substring match (longest alias wins)
+    # Substring match (longest alias wins).
+    # Les alias très courts (3 lettres ou moins : PNB, EBE, REX…)
+    # sont des sigles — ils ne comptent que comme MOT ENTIER,
+    # jamais comme morceau d'un autre mot.
     best: tuple[int, str] | None = None
     for alias, norm_name in _ALIAS_LOOKUP.items():
-        if alias in folded:
-            if best is None or len(alias) > best[0]:
-                best = (len(alias), norm_name)
+        if len(alias) <= 3:
+            hit = re.search(rf"(?:^| ){re.escape(alias)}(?: |$)", folded)
+            if not hit:
+                continue
+        elif alias not in folded:
+            continue
+        if best is None or len(alias) > best[0]:
+            best = (len(alias), norm_name)
 
     if best:
         return best[1]
