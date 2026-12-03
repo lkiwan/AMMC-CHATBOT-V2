@@ -21,6 +21,33 @@ function getDemoMsgsUsed() {
   return parseInt(localStorage.getItem(DEMO_MSG_KEY) || "0", 10);
 }
 
+// Retrouve la source que la réponse cite EN PREMIER : les citations
+// du texte ont la forme « (COSUMAR 2021, p.84) », et chaque source
+// porte un label « COSUMAR, p.84 » plus sa page. Cette source est
+// ensuite coloriée et son PDF s'ouvre tout seul à la bonne page.
+function findCitedSource(text, sources) {
+  if (!text || !sources?.length) return null;
+  const re = /\(([^()]+?),\s*p\.(\d+)\)/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const page = parseInt(m[2], 10);
+    const who = m[1].replace(/\d{4}/g, "").trim().toUpperCase().split(" ")[0];
+    const hit = sources.find(
+      (s) =>
+        s?.page === page &&
+        (!who || (s.label || "").toUpperCase().includes(who))
+    );
+    if (hit) return hit;
+  }
+  // Secours : citation courte « (p.84) » (réponses tableaux).
+  const short = /\(p\.(\d+)\)/.exec(text);
+  if (short) {
+    const page = parseInt(short[1], 10);
+    return sources.find((s) => s?.page === page) || null;
+  }
+  return null;
+}
+
 // Exemples affichés à l'accueil du chat : une question COMPLÈTE par
 // type de réponse (société + indicateur + année), cliquable. Ils
 // apprennent le bon format à l'utilisateur, et chacun déclenche la
@@ -211,11 +238,24 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
           },
           onDone: ({ sources }) => {
             const idx = streamIdxRef.current;
+            // Source indiquée dans la réponse : coloriée sous la
+            // réponse, et son PDF s'ouvre automatiquement à sa page.
+            const cited = findCitedSource(answerText, sources);
             setMessages((m) => {
               const next = [...m];
-              next[idx] = { ...next[idx], sources };
+              next[idx] = {
+                ...next[idx],
+                sources,
+                citedLabel: cited?.label || null,
+                citedPage: cited?.page ?? null,
+              };
               return next;
             });
+            const target = cited || sources?.find((s) => s?.url);
+            if (target?.url) {
+              onOpenSource(target);
+              if (!pdfOpen) onTogglePdf?.();
+            }
             // Save Q&A pair + full thread to persistent history
             const savedThread = [
               ...history,
@@ -349,7 +389,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                     s?.url ? (
                       <span key={j} className="source-wrap">
                         <button
-                          className="source-tag"
+                          className={`source-tag${m.citedLabel === s.label && m.citedPage === s.page ? " cited" : ""}`}
                           onClick={() => {
                             onOpenSource(s);
                             // A source click is the strongest signal that the

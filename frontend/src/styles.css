@@ -817,6 +817,17 @@ input, textarea { font-family: var(--sans); }
   background: var(--accent-soft);
   box-shadow: 0 2px 8px rgba(37,99,235,.12);
 }
+/* La source citée dans la réponse : remplie aux couleurs de
+   l'accent, impossible à manquer — c'est elle qui s'ouvre en PDF. */
+.source-tag.cited {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.source-tag.cited:hover {
+  background: var(--accent);
+  color: #fff;
+}
 
 .source-wrap {
   display: inline-flex; align-items: center; gap: 2px;
