@@ -40,7 +40,11 @@ function buildExamples(company, year, isBank) {
     },
     {
       tag: "Réponse rédigée",
-      q: `Quels sont les principaux risques présentés par ${company} dans son rapport ${year} ?`,
+      // La présentation ouvre chaque rapport annuel : la réponse
+      // existe toujours dans le texte. (Un exemple « risques » a
+      // été retiré : le rapport COSUMAR 2021 n'a pas de section
+      // risques — l'exemple promettait une donnée absente.)
+      q: `Présente-moi ${company} à partir de son rapport ${year}`,
     },
   ];
 }
