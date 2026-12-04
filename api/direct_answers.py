@@ -63,7 +63,15 @@ _UNIT_TO_MAD = {"MAD": 1.0, "KMAD": 1_000.0, "MMAD": 1_000_000.0}
 
 
 def _to_mad(value, unit) -> float | None:
-    mult = _UNIT_TO_MAD.get((unit or "MAD").upper())
+    # Étape 29b : une unité ABSENTE n'est plus traitée comme du
+    # MAD — l'échelle est inconnue (cas réel : les annexes
+    # bancaires impriment leurs montants en milliers sans le
+    # redire sur chaque page). Deviner ×1 fabriquerait des
+    # écarts faux dans les comparaisons ; on rend None, comme
+    # pour une unité non monétaire.
+    if not unit:
+        return None
+    mult = _UNIT_TO_MAD.get(unit.upper())
     if mult is None or value is None:
         return None
     return float(value) * mult
@@ -214,7 +222,18 @@ def _source_for(db, company: Company, row: FinancialMetric) -> dict:
 
 
 def _render_single(company: Company, row: FinancialMetric, source: dict) -> str:
-    unit = _UNIT_LABELS.get(row.unit or "MAD", row.unit or "MAD")
+    # Étape 29b : sans unité stockée, on affiche le chiffre tel
+    # quel en disant que l'échelle est inconnue — jamais « MAD »
+    # deviné.
+    if not row.unit:
+        return (
+            f"**{row.metric_name} — {company.name} ({row.year}) : "
+            f"{_fmt(row.value)}** (unité non précisée dans le "
+            f"tableau source — échelle inconnue)\n\n"
+            f"Chiffre extrait du rapport annuel (p.{source['page']}) — "
+            f"base structurée, recopié sans calcul du modèle."
+        )
+    unit = _UNIT_LABELS.get(row.unit, row.unit)
     return (
         f"**{row.metric_name} — {company.name} ({row.year}) : "
         f"{_fmt(row.value)} {unit}**\n\n"
@@ -228,10 +247,14 @@ def _render_all_years(
     sources: list[dict],
 ) -> str:
     years = sorted(best)
-    units = {best[y].unit or "MAD" for y in years}
+    units = {best[y].unit for y in years}
     lines = [f"### {label} — {company.name} (toutes les années)", ""]
     if len(units) == 1:
-        unit = _UNIT_LABELS.get(units.pop(), "MAD")
+        only = units.pop()
+        unit = (
+            _UNIT_LABELS.get(only, only) if only
+            else "unité non précisée"
+        )
         lines += [f"| Année | Montant ({unit}) |", "| --- | --- |"]
         lines += [f"| {y} | {_fmt(best[y].value)} |" for y in years]
     else:
@@ -240,7 +263,7 @@ def _render_all_years(
         lines += ["| Année | Montant | Unité |", "| --- | --- | --- |"]
         lines += [
             f"| {y} | {_fmt(best[y].value)} | "
-            f"{_UNIT_LABELS.get(best[y].unit or 'MAD', best[y].unit or 'MAD')} |"
+            f"{_UNIT_LABELS.get(best[y].unit, best[y].unit) if best[y].unit else 'non précisée'} |"
             for y in years
         ]
         # Étape 28 : garde-fou d'incohérence — converties en MAD,

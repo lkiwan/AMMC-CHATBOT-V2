@@ -401,6 +401,17 @@ def normalize_metric_name(raw_label: str) -> str | None:
     if not folded:
         return None
 
+    # Étape 29 : un libellé qui commence par « part » ou
+    # « pourcentage » parle d'une PART d'un indicateur, pas de
+    # l'indicateur lui-même. Exemple réel (CIH, rapport ESG) :
+    # « Part du résultat net de la banque consacré aux œuvres
+    # sociales » = le budget des œuvres sociales, PAS le résultat
+    # net — l'alias « résultat net » au milieu empoisonnait la
+    # base. « Résultat net part du groupe » n'est pas touché : il
+    # commence par l'indicateur, pas par « part ».
+    if folded.startswith(("part ", "pourcentage ")):
+        return None
+
     found = _match_label(folded)
     if found:
         return found

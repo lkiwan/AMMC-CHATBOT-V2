@@ -188,6 +188,25 @@ class FinancialExtractor:
         # Deduplicate: keep highest-confidence metric per (normalized_name, year)
         metrics = self._deduplicate(metrics)
 
+        # Étape 29 : aucun indicateur du vocabulaire n'est un
+        # pourcentage — ce sont tous des montants. Une ligne
+        # stockée avec l'unité « % » est donc toujours une erreur
+        # de lecture (tableau de ratios ou d'indicateurs ESG lu
+        # comme un tableau d'argent) : on la jette AVANT de
+        # construire les états, plutôt que de la laisser passer
+        # pour un vrai montant (cas réel : CIH, « part du
+        # résultat net consacrée aux œuvres sociales »).
+        kept: list[ExtractedMetric] = []
+        for m in metrics:
+            if (m.unit or "").strip() == "%":
+                logger.warning(
+                    "Étape 29 : ligne rejetée (unité %%) : %s %s = %s (p.%s)",
+                    m.normalized_name, m.year, m.value, m.source_page,
+                )
+                continue
+            kept.append(m)
+        metrics = kept
+
         # Build structured statements
         statements = self._build_statements(metrics)
 
@@ -231,6 +250,16 @@ class FinancialExtractor:
         page_text = page.extract_text() or ""
         header_text = page_text[:300]
         context_unit, _ = detect_unit(header_text)
+        # Étape 29 : l'unité de page ne sert qu'à donner l'ÉCHELLE
+        # des tableaux d'argent de la page (milliers, millions…).
+        # Un « % » lu dans les premiers caractères ne doit jamais
+        # devenir l'unité de toute la page : cas réel CIH 2021
+        # p.28 — la page contient AUSSI le tableau « périmètre de
+        # consolidation » dont les colonnes « % intérêts /
+        # % contrôle » empoisonnaient le tableau sectoriel voisin
+        # (résultat net stocké avec l'unité « % », confiance 1,00).
+        if context_unit not in ("MAD", "KMAD", "MMAD", "BMMAD"):
+            context_unit = None
 
         tables = page.extract_tables()
         if not tables:

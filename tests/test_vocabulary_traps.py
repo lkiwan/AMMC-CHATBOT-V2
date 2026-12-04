@@ -34,3 +34,15 @@ class TestTrapLabels:
         assert nmn("Capital social") == "share_capital"
         assert nmn("Trésorerie et équivalents de trésorerie") == "cash"
         assert nmn("Chiffre d'affaires consolidé") == "revenue"
+
+    def test_share_of_is_not_the_metric(self):
+        # Étape 29 — cas réel CIH (tableau ESG du rapport 2024) :
+        # la part du résultat net consacrée aux œuvres sociales
+        # n'est PAS le résultat net.
+        assert nmn(
+            "Part du résultat net de la banque consacré aux "
+            "œuvres sociales (hors santé, prévoyance et retraite)"
+        ) is None
+        assert nmn("Pourcentage du chiffre d'affaires export") is None
+        # Mais l'indicateur en tête de libellé reste reconnu.
+        assert nmn("Résultat net part du groupe") == "net_income_group_share"
