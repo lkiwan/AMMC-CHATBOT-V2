@@ -242,6 +242,10 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     if (sugTimer.current) clearTimeout(sugTimer.current);
     const needle = v.trim().toLowerCase();
     if (needle.length < 2) {
+      // Case vidée (ou presque) : le ✕ est oublié — si
+      // l'utilisateur retape ensuite, les suggestions
+      // reviennent automatiquement, même pour le même texte.
+      sugDismissed.current = "";
       setSug([]);
       setSugIdx(-1);
       return;
