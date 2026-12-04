@@ -46,3 +46,53 @@ class TestTrapLabels:
         assert nmn("Pourcentage du chiffre d'affaires export") is None
         # Mais l'indicateur en tête de libellé reste reconnu.
         assert nmn("Résultat net part du groupe") == "net_income_group_share"
+
+
+class TestEtape32:
+    """Audit du 4 décembre 2026 : faux positifs et trous du
+    vocabulaire, prouvés un par un avant correction."""
+
+    def test_total_actif_circulant_is_current(self):
+        assert nmn(
+            "Total de l'actif circulant") == "current_assets"
+
+    def test_tresorerie_passif_is_not_cash(self):
+        assert nmn("Trésorerie passif") is None
+        assert nmn("Trésorerie actif") == "cash"
+
+    def test_creances_actif_circulant_is_receivables(self):
+        assert nmn(
+            "Créances de l'actif circulant") == "receivables"
+
+    def test_autres_produits_is_not_revenue(self):
+        assert nmn(
+            "Autres produits d'exploitation") is None
+
+    def test_flux_label_is_not_cash(self):
+        assert nmn("Flux net de trésorerie") is None
+        assert nmn(
+            "Flux net de trésorerie liés aux activités "
+            "opérationnelles") == "operating_cash_flow"
+        assert nmn(
+            "Trésorerie de clôture") == "cash"
+
+    def test_total_bilan_banks(self):
+        assert nmn("Total bilan") == "total_assets"
+        assert nmn(
+            "Total bilan passif") == "total_liabilities"
+
+    def test_dettes_financement(self):
+        assert nmn(
+            "Dettes de financement") == "debt"
+
+    def test_dettes_passif_circulant(self):
+        assert nmn(
+            "Dettes du passif circulant") == "current_liabilities"
+        assert nmn(
+            "Total du passif circulant") == "current_liabilities"
+        assert nmn(
+            "Total du passif") == "total_liabilities"
+
+    def test_valeurs_en_caisse(self):
+        assert nmn(
+            "Valeurs en caisse, banques centrales") == "cash"

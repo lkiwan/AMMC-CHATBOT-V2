@@ -117,11 +117,12 @@ METRIC_ALIASES: dict[str, list[str]] = {
     "total_assets": [
         "total actif", "total de l actif", "total des actifs",
         "total assets", "sum of assets", "actif total",
-        "total bilan actif",
+        "total bilan actif", "total bilan", "total du bilan",
     ],
     "current_assets": [
         "actif circulant", "actif courant", "actifs courants",
         "current assets", "actif a court terme",
+        "total de l actif circulant",
     ],
     "non_current_assets": [
         "actif immobilise", "actif non courant", "actifs non courants",
@@ -138,12 +139,12 @@ METRIC_ALIASES: dict[str, list[str]] = {
         "tresorerie", "disponibilites", "tresorerie et equivalents",
         "tresorerie et equivalents de tresorerie",
         "cash", "cash and cash equivalents", "cash equivalents",
-        "liquidites", "valeurs disponibles",
+        "liquidites", "valeurs disponibles", "valeurs en caisse",
     ],
     "receivables": [
         "creances clients", "creances commerciales", "creances",
         "accounts receivable", "trade receivables",
-        "creances et comptes rattaches",
+        "creances et comptes rattaches", "creances de l actif circulant",
     ],
     "inventory": [
         "stocks", "inventaires", "inventory", "inventories",
@@ -158,6 +159,7 @@ METRIC_ALIASES: dict[str, list[str]] = {
     "current_liabilities": [
         "dettes a court terme", "passif courant", "passifs courants",
         "current liabilities", "dettes courantes",
+        "dettes du passif circulant", "total du passif circulant",
     ],
     "non_current_liabilities": [
         "dettes a long terme", "passif non courant", "passifs non courants",
@@ -167,7 +169,7 @@ METRIC_ALIASES: dict[str, list[str]] = {
         "dettes financieres", "emprunts", "dettes bancaires",
         "financial debt", "borrowings", "financial liabilities",
         "dettes financieres nettes", "credits bancaires",
-        "emprunts et dettes assimilees",
+        "emprunts et dettes assimilees", "dettes de financement",
     ],
     "equity": [
         "capitaux propres", "fonds propres", "capital propre",
@@ -412,16 +414,33 @@ def normalize_metric_name(raw_label: str) -> str | None:
     if folded.startswith(("part ", "pourcentage ")):
         return None
 
-    found = _match_label(folded)
-    if found:
-        return found
+    # Étape 32 (audit du 4 décembre 2026) : trois autres formes
+    # qui ne sont JAMAIS l'indicateur qu'elles contiennent.
+    # « Trésorerie passif » est un PASSIF (découverts bancaires),
+    # pas la trésorerie actif — l'ancien alias « tresorerie »
+    # l'attrapait et produisait des trésoreries négatives.
+    # « Autres produits d'exploitation » n'est pas le chiffre
+    # d'affaires : c'est une ligne résiduelle du CPC.
+    if folded.startswith(("tresorerie passif", "autres produits")):
+        return None
 
-    singular = folded
-    for pattern, repl in _SINGULARS:
-        singular = re.sub(pattern, repl, singular)
-    if singular != folded:
-        return _match_label(singular)
-    return None
+    found = _match_label(folded)
+    if not found:
+        singular = folded
+        for pattern, repl in _SINGULARS:
+            singular = re.sub(pattern, repl, singular)
+        if singular != folded:
+            found = _match_label(singular)
+
+    # Étape 32, suite : un FLUX n'est pas un STOCK. Un libellé de
+    # flux coupé en cellules (« Flux net de trésorerie » sans la
+    # suite « liés aux activités opérationnelles ») tombait sur
+    # l'alias « tresorerie » de cash — et la question
+    # « trésorerie » servait alors le flux d'exploitation
+    # (2 073,2) au lieu de la position (1 152,0).
+    if found == "cash" and "flux" in folded:
+        return None
+    return found
 
 
 def classify_metric(normalized_name: str) -> tuple[str, str]:
