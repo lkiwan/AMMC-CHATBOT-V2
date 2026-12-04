@@ -111,6 +111,39 @@ _ENGLISH_HINTS = {
 }
 
 
+def _is_identity(token_set: set, text: str) -> bool:
+    """L'identité se reconnaît aux MOTS, pas à leur ordre :
+    « ok what you can do » et « dis-moi qui tu es » doivent
+    marcher comme les formes canoniques (Étape 20c — la forme
+    exacte « what can you do » ratait « what you can do »)."""
+    if any(marker in text for marker in _IDENTITY):
+        return True
+    if {"who", "you"} <= token_set:
+        return True
+    if {"what", "are", "you"} <= token_set:
+        return True
+    if {"qui", "tu"} <= token_set or {"qui", "vous"} <= token_set:
+        return True
+    if {"ton", "nom"} <= token_set or {"your", "name"} <= token_set:
+        return True
+    return False
+
+
+def _is_help(token_set: set, text: str) -> bool:
+    """Même règle que l'identité : ensembles de mots, tout ordre."""
+    if any(marker in text for marker in _HELP):
+        return True
+    if {"can", "you", "do"} <= token_set:
+        return True
+    if {"peux", "faire"} <= token_set or {"pouvez", "faire"} <= token_set:
+        return True
+    if "help" in token_set or "aide" in token_set:
+        return True
+    if {"comment", "utiliser"} <= token_set or {"how", "use"} <= token_set:
+        return True
+    return False
+
+
 def conversation_answer(
     question: str,
     *,
@@ -215,7 +248,7 @@ def conversation_answer(
         if companies_count
         else "the annual reports of the companies "
     )
-    if any(marker in text for marker in _IDENTITY):
+    if _is_identity(token_set, text):
         if en:
             return (
                 "I am the AnnualEdge assistant. I answer questions about "
@@ -231,7 +264,7 @@ def conversation_answer(
             "officiels publiés à l'AMMC. Chaque chiffre que je donne "
             "est cité avec sa page dans le rapport."
         )
-    if any(marker == text.strip() or marker in text for marker in _HELP):
+    if _is_help(token_set, text):
         if en:
             scope = (
                 f"of the {companies_count} listed companies"

@@ -125,3 +125,25 @@ class TestEnglish:
         assert conversation_answer(
             "Show me the balance sheet of COSUMAR in 2021", **KW
         ) is None
+
+
+class TestWordOrder:
+    """Étape 20c : les intents se reconnaissent aux mots, pas à
+    leur ordre — « ok what you can do » (forme réelle d'Omar,
+    testée en direct le 4 décembre) ratait la forme canonique
+    « what can you do » et retombait dans la recherche."""
+
+    def test_help_any_word_order(self):
+        answer = conversation_answer("ok what you can do", **KW)
+        assert answer is not None and "complete statement" in answer
+        assert conversation_answer("what you can do for me", **KW) is not None
+        assert conversation_answer("dis moi ce que tu peux faire", **KW) is not None
+
+    def test_identity_any_word_order(self):
+        assert conversation_answer("dis-moi qui tu es", **KW) is not None
+        assert conversation_answer("you are who exactly", **KW) is not None
+
+    def test_word_order_still_protects_real_questions(self):
+        assert conversation_answer(
+            "What can you tell me about COSUMAR revenue in 2021?", **KW
+        ) is None
