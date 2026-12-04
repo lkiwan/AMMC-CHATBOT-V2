@@ -69,6 +69,68 @@ _KEYBOARD_ROWS = (
 )
 _FILLER = {"test", "teste", "ok", "abc", "xyz", "aaa", "zzz", "123"}
 
+# Abréviations financières reconnues : sans voyelle pour
+# certaines (BFR, PNB), elles ne doivent JAMAIS passer pour du
+# charabia (Étape 41 — « bfr » est une information, pas un bruit).
+_FIN_ABBREV = {
+    "bfr", "pnb", "roe", "roa", "caf", "ebe", "ebitda", "rnpg",
+    "bpa", "per", "rex", "cpc", "tft",
+}
+
+# Ce que veut dire l'abréviation tapée seule : une courte
+# définition + la forme de question qui marche.
+_ABBREV_DEF = {
+    "bfr": (
+        "Le BFR (besoin en fonds de roulement) mesure l'argent "
+        "immobilisé par le cycle d'exploitation : (actif circulant "
+        "− trésorerie) − passif circulant. Il se calcule société "
+        "par société — essayez : « Quel est le BFR de COSUMAR "
+        "en 2021 ? »"
+    ),
+    "pnb": (
+        "Le PNB (produit net bancaire) est l'équivalent du chiffre "
+        "d'affaires pour une banque. Essayez : « Quel est le "
+        "produit net bancaire de CIH Bank en 2021 ? »"
+    ),
+    "roe": (
+        "Le ROE (rentabilité des capitaux propres) = résultat net "
+        "÷ capitaux propres. Essayez : « Quel est le ROE de "
+        "COSUMAR en 2021 ? »"
+    ),
+    "roa": (
+        "Le ROA (rentabilité des actifs) = résultat net ÷ total "
+        "de l'actif. Essayez : « Quel est le ROA de COSUMAR "
+        "en 2021 ? »"
+    ),
+    "caf": (
+        "La CAF (capacité d'autofinancement) mesure les ressources "
+        "générées par l'activité. Essayez : « Quelle est la "
+        "capacité d'autofinancement de COSUMAR en 2021 ? »"
+    ),
+    "ebe": (
+        "L'EBE (excédent brut d'exploitation) est un solde "
+        "intermédiaire de gestion, proche de l'EBITDA. Essayez : "
+        "« Quel est l'EBITDA de COSUMAR en 2021 ? »"
+    ),
+    "ebitda": (
+        "L'EBITDA est le résultat opérationnel avant dotations "
+        "aux amortissements, intérêts et impôts. Essayez : "
+        "« Quel est l'EBITDA de COSUMAR en 2021 ? »"
+    ),
+    "rnpg": (
+        "Le RNPG (résultat net part du groupe) est la part du "
+        "résultat net qui revient aux actionnaires de la société "
+        "mère. Essayez : « Quel est le résultat net part du "
+        "groupe de COSUMAR en 2021 ? »"
+    ),
+    "bpa": (
+        "Le BPA (bénéfice par action) = résultat net part du "
+        "groupe ÷ nombre d'actions. Le nombre d'actions n'est pas "
+        "encore dans la base : le BPA ne peut pas être calculé "
+        "pour le moment."
+    ),
+}
+
 
 def _looks_like_junk(token: str) -> bool:
     """Un mot « charabia » : mot de remplissage, aucune voyelle,
@@ -77,6 +139,8 @@ def _looks_like_junk(token: str) -> bool:
     des messages minuscules (Étape 33)."""
     if token in _FILLER:
         return True
+    if token in _FIN_ABBREV:
+        return False  # un terme financier, pas du charabia
     if not any(ch in "aeiouy" for ch in token):
         return True
     if len(set(token)) == 1:
@@ -348,6 +412,11 @@ def conversation_answer(
             "Bien reçu. Que voulez-vous savoir ? "
             f"Par exemple : « {example} »"
         )
+    # Étape 41 : une abréviation financière tapée seule (« bfr »)
+    # reçoit sa définition — avant la demande générique de
+    # précision ci-dessous, qui la ratait.
+    if 1 <= len(tokens) <= 2 and all(t in _ABBREV_DEF for t in tokens):
+        return _ABBREV_DEF[tokens[0]]
     if len(tokens) <= 2 and not _is_identity(token_set, text) \
             and not _is_help(token_set, text) \
             and tokens[0] not in _GREETING \
@@ -439,6 +508,13 @@ def conversation_answer(
             "documents officiels publiés à l'AMMC. Posez-moi par "
             f"exemple : « {example} »"
         )
+
+    # ── 3b. Abréviation financière tapée seule ──────────────────
+    # « bfr » tout seul n'est ni un bonjour ni du charabia : c'est
+    # un terme du métier. On le définit et on montre la forme de
+    # question qui obtient le calcul (Étape 41).
+    if 1 <= len(tokens) <= 2 and all(t in _ABBREV_DEF for t in tokens):
+        return _ABBREV_DEF[tokens[0]]
 
     # ── 4. Charabia : aucun mot reconnaissable ──────────────────
     # Un mot est « reconnaissable » s'il contient une voyelle et

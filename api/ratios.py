@@ -353,3 +353,135 @@ def ratio_comparison_answer(question, year=None):
         print(f"[ratio] comparaison indisponible "
               f"({type(exc).__name__}: {exc})")
         return None
+
+
+# ── Étape 41 : le BFR, lui aussi calculé par le programme ─────
+# Le besoin en fonds de roulement n'est pas un chiffre imprimé
+# tel quel dans le bilan : c'est un calcul sur trois postes.
+#   BFR = (actif circulant − trésorerie) − passif circulant
+# La trésorerie-passif n'est pas stockée séparément : la
+# formule utilisée est donc affichée, comme pour les ratios.
+# Avant cette étape, « bfr » était même traité comme du
+# charabia par la couche conversation (aucune voyelle !) —
+# alors que c'est un terme financier de base (Omar, 4 déc. 2026).
+
+_BFR_PARTS = ("current_assets", "cash", "current_liabilities")
+
+
+def _detect_bfr(question: str) -> bool:
+    folded = da._fold(question)
+    return "bfr" in folded.split() or "fonds de roulement" in folded
+
+
+def _bfr_value(db, company, year):
+    """(valeur en MAD, {poste: ligne}) ou None — les trois
+    composantes de la même année, toutes d'échelle connue."""
+    parts = {}
+    mads = {}
+    for metric in _BFR_PARTS:
+        row = da._best_rows(db, company, metric).get(year)
+        if row is None:
+            return None
+        mad = da._to_mad(row.value, row.unit)
+        if mad is None:
+            return None
+        parts[metric] = row
+        mads[metric] = mad
+    value = (mads["current_assets"] - mads["cash"]) - mads["current_liabilities"]
+    return value, parts
+
+
+def _bfr_detail(parts) -> str:
+    def one(metric):
+        row = parts[metric]
+        unit = da._UNIT_LABELS.get(row.unit, row.unit or "")
+        return f"{da._fmt(row.value)} {unit}".strip()
+    return (
+        f"({one('current_assets')} − {one('cash')}) "
+        f"− {one('current_liabilities')}"
+    )
+
+
+def bfr_answer(question, company_normalized, year=None):
+    """Même contrat que ratio_answer : (texte, sources) ou None."""
+    if not company_normalized or not _detect_bfr(question):
+        return None
+    if len(da._companies_in_question(question)) >= 2:
+        return None
+    wanted = da._wanted_year(year)
+    try:
+        db = da.SessionLocal()
+        try:
+            company = (
+                db.query(da.Company)
+                .filter(da.Company.normalized_name == company_normalized)
+                .first()
+            )
+            if company is None:
+                return None
+            row_sets = [
+                set(da._best_rows(db, company, m)) for m in _BFR_PARTS
+            ]
+            common = sorted(set.intersection(*row_sets)) if row_sets else []
+            if not common:
+                return None
+
+            if wanted is not None:
+                got = _bfr_value(db, company, wanted)
+                if got is None:
+                    return None
+                value, parts = got
+                unit_label, divisor = da._display_unit([value])
+                sources = []
+                for m in _BFR_PARTS:
+                    s = da._source_for(db, company, parts[m])
+                    if s not in sources:
+                        sources.append(s)
+                text = (
+                    f"**BFR (besoin en fonds de roulement) — "
+                    f"{company.name} ({wanted}) : "
+                    f"{da._fmt(value / divisor)} {unit_label}**\n\n"
+                    f"Calcul du programme : {_bfr_detail(parts)}. "
+                    f"Formule : (actif circulant − trésorerie) "
+                    f"− passif circulant. Chiffres extraits des "
+                    f"rapports annuels — le modèle n'a rien calculé."
+                )
+                return text, sources
+
+            lines = [
+                f"### BFR (besoin en fonds de roulement) — "
+                f"{company.name} (toutes les années)",
+                "",
+                "| Année | BFR | Calcul |",
+                "| --- | --- | --- |",
+            ]
+            sources: list[dict] = []
+            used = 0
+            for y in common:
+                got = _bfr_value(db, company, y)
+                if got is None:
+                    continue
+                value, parts = got
+                unit_label, divisor = da._display_unit([value])
+                lines.append(
+                    f"| {y} | {da._fmt(value / divisor)} {unit_label} "
+                    f"| {_bfr_detail(parts)} |"
+                )
+                for m in _BFR_PARTS:
+                    s = da._source_for(db, company, parts[m])
+                    if s not in sources:
+                        sources.append(s)
+                used += 1
+            if not used:
+                return None
+            lines += [
+                "",
+                "BFR calculé par le programme : (actif circulant "
+                "− trésorerie) − passif circulant, à partir des "
+                "chiffres extraits des rapports annuels.",
+            ]
+            return "\n".join(lines), sources
+        finally:
+            db.close()
+    except Exception:
+        return None

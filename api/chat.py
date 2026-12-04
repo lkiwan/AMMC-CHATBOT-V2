@@ -53,7 +53,7 @@ from config import (CHROMA_DIR, CHUNKS_DIR, GLOBAL_COLLECTION, HISTORY_LIMIT,
 
 from api.statement_tables import detect_statement_kind, statement_answer
 from api.direct_answers import comparison_answer, metric_answer
-from api.ratios import ratio_answer, ratio_comparison_answer
+from api.ratios import bfr_answer, ratio_answer, ratio_comparison_answer
 from api.conversation import conversation_answer
 
 
@@ -670,6 +670,8 @@ def answer_stream(
             question, _resolve_year(question, year)
         ) or ratio_answer(
             question, _resolve_company(question, company), _resolve_year(question, year)
+        ) or bfr_answer(
+            question, _resolve_company(question, company), _resolve_year(question, year)
         ) or comparison_answer(question, _resolve_year(question, year)) or metric_answer(
             question, _resolve_company(question, company), _resolve_year(question, year)
         )
@@ -750,6 +752,8 @@ def answer_stream_tokens(
         direct = ratio_comparison_answer(
             question, _resolve_year(question, year)
         ) or ratio_answer(
+            question, _resolve_company(question, company), _resolve_year(question, year)
+        ) or bfr_answer(
             question, _resolve_company(question, company), _resolve_year(question, year)
         ) or comparison_answer(question, _resolve_year(question, year)) or metric_answer(
             question, _resolve_company(question, company), _resolve_year(question, year)
