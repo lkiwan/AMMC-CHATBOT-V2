@@ -509,13 +509,6 @@ def conversation_answer(
             f"exemple : « {example} »"
         )
 
-    # ── 3b. Abréviation financière tapée seule ──────────────────
-    # « bfr » tout seul n'est ni un bonjour ni du charabia : c'est
-    # un terme du métier. On le définit et on montre la forme de
-    # question qui obtient le calcul (Étape 41).
-    if 1 <= len(tokens) <= 2 and all(t in _ABBREV_DEF for t in tokens):
-        return _ABBREV_DEF[tokens[0]]
-
     # ── 4. Charabia : aucun mot reconnaissable ──────────────────
     # Un mot est « reconnaissable » s'il contient une voyelle et
     # n'est ni un mot de remplissage (« test », « ok ») ni une
