@@ -315,3 +315,56 @@ class TestEtape39Detection:
         assert out
         assert any("produit net bancaire" in q for q in out)
         assert any("ATTIJARIWAFA" in q for q in out)
+
+
+class TestEtape40TwoLetters:
+    """Étape 40 — la devinette marche dès 2 lettres tapées,
+    sans retomber dans le piège des mots-outils."""
+
+    COMPANIES = [
+        {"company": "COSUMAR", "company_normalized": "cosumar",
+         "sector": "Agro", "years": ["2025", "2021"]},
+        {"company": "CIH BANK", "company_normalized": "cih_bank",
+         "sector": "Banques", "years": ["2025", "2021"]},
+        {"company": "CENTRALE DANONE",
+         "company_normalized": "centrale_danone", "sector": "Agro",
+         "years": ["2025", "2021"]},
+        {"company": "BANQUE CENTRALE POPULAIRE",
+         "company_normalized": "banque_centrale_populaire",
+         "sector": "Banques", "years": ["2025", "2021"]},
+        {"company": "DLM (Delattre Levivier Maroc)",
+         "company_normalized": "dlm", "sector": "Industrie",
+         "years": ["2020"]},
+    ]
+    AVAIL = {("cosumar", "revenue", "2021"),
+             ("cih_bank", "net_banking_income", "2021"),
+             ("centrale_danone", "revenue", "2021"),
+             ("banque_centrale_populaire", "net_banking_income", "2021"),
+             ("dlm", "net_income", "2020")}
+
+    def test_two_letters_cosumar(self):
+        out = suggest_questions("co", self.COMPANIES,
+                                available_metrics=self.AVAIL)
+        assert out and any("COSUMAR" in q for q in out)
+
+    def test_two_letters_cih(self):
+        out = suggest_questions("ci", self.COMPANIES,
+                                available_metrics=self.AVAIL)
+        assert out and any("CIH" in q for q in out)
+
+    def test_two_letters_centrale_is_danone(self):
+        out = suggest_questions("ce", self.COMPANIES,
+                                available_metrics=self.AVAIL)
+        assert out and any("CENTRALE DANONE" in q for q in out)
+
+    def test_function_words_alone_detect_nobody(self):
+        # Que des mots-outils + un indicateur : aucune société
+        # ne doit être DÉTECTÉE (DLM ne revient pas comme
+        # société devinée — la branche aléatoire, elle, peut
+        # proposer n'importe quelle société ayant l'indicateur).
+        from api.suggest import _company_scores
+        scores = _company_scores(
+            ["quel", "est", "le", "resultat", "net", "de"],
+            "quel est le resultat net de", self.COMPANIES)
+        assert all(
+            c["company_normalized"] != "dlm" for _, c, _ in scores)

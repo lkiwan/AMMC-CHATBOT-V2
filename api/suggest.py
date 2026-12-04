@@ -99,6 +99,21 @@ _STATEMENT_KIND = {phrase: key for key, phrase in _STATEMENTS}
 # société par correspondance exacte (Étape 39).
 _METRIC_WORDS = {w for _, _, words in _METRICS for w in words} | {"bilan"}
 
+# Mots-outils français : ils ne désignent aucune société, même
+# comme début de mot — « de » ne doit pas valoir Delattre, ni
+# « le » Levivier (Étape 40). C'est EUX qu'il fallait exclure,
+# pas les préfixes de 2 lettres : dès 2 lettres tapées (« co »,
+# « ci », « ce »), la société doit être devinée.
+_STOPWORDS = {
+    "a", "au", "aux", "ce", "cet", "cette", "chez", "dans", "de",
+    "des", "du", "elle", "elles", "en", "est", "et", "il", "ils",
+    "la", "le", "les", "leur", "leurs", "ma", "mes", "mon",
+    "nous", "on", "par", "pour", "que", "quel", "quelle",
+    "quelles", "quels", "qui", "sa", "sans", "ses", "son",
+    "sous", "sur", "ta", "tes", "ton", "un", "une", "vers",
+    "vous", "y",
+}
+
 # Mots qui annoncent une demande de présentation de la société.
 _PRESENTATION_WORDS = {"presente", "presentation", "activite", "apercu", "decouvrir"}
 
@@ -137,6 +152,11 @@ def _company_scores(tokens: list[str], folded: str, companies: list[dict]) -> li
             word_freq[w] = word_freq.get(w, 0) + 1
 
     scored: list[tuple[int, dict, bool]] = []
+    # Texte long = une vraie question en cours : les mots-outils
+    # n'y marquent pas de points. Texte court (1 à 3 mots) =
+    # l'utilisateur commence à taper un nom : tout mot peut en
+    # être le début (« ce » pour Centrale).
+    long_text = len(tokens) >= 4
     for c, words in zip(companies, per_company_words):
         score = 0
         exact = False
@@ -156,13 +176,22 @@ def _company_scores(tokens: list[str], folded: str, companies: list[dict]) -> li
                     # Centrale Populaire) : +20, pour départager
                     # les mots partagés (Étape 39).
                     score += 20
-            elif len(t) >= 3 and any(w.startswith(t) for w in words):
-                # Préfixe : 3 lettres minimum. À 2 lettres, les
-                # mots-outils français (« de », « le ») devenaient
-                # des débuts de noms — « de » → Delattre, « le » →
-                # Levivier — et DLM battait COSUMAR sur la frappe
-                # « cos » (Étape 38, vu en direct le 4 décembre).
+            elif (
+                len(t) >= 2
+                and not (long_text and t in _STOPWORDS)
+                and any(w.startswith(t) for w in words)
+            ):
+                # Début de mot, dès 2 lettres (« co » → COSUMAR,
+                # « ci » → CIH) — les mots-outils sont exclus
+                # ci-dessus, c'est ce qui protégeait mal avant
+                # (Étape 38 avait monté le minimum à 3 lettres,
+                # ce qui cassait la devinette à 2 lettres).
                 score += 60  # début de mot : « attij », « cih »…
+                if name_words and name_words[0].startswith(t):
+                    # Le début tapé vise le PREMIER mot du nom :
+                    # +20 (« ce » → Centrale Danone plutôt que la
+                    # Banque Centrale Populaire).
+                    score += 20
             elif len(t) >= 4 and difflib.get_close_matches(t, words, n=1, cutoff=0.8):
                 score += 40  # faute de frappe proche
         if score:
