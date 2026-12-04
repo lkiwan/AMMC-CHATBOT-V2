@@ -93,6 +93,12 @@ _STATEMENTS: list[tuple[str, str]] = [
 _PHRASE_TO_NORM = {phrase: norm for norm, phrase, _ in _METRICS}
 _STATEMENT_KIND = {phrase: key for key, phrase in _STATEMENTS}
 
+# Mots du vocabulaire des indicateurs : ils désignent un CHIFFRE,
+# pas une société — même s'ils figurent dans un nom (« capital »
+# dans ARADEI CAPITAL). Ils ne doivent donc pas « détecter » une
+# société par correspondance exacte (Étape 39).
+_METRIC_WORDS = {w for _, _, words in _METRICS for w in words} | {"bilan"}
+
 # Mots qui annoncent une demande de présentation de la société.
 _PRESENTATION_WORDS = {"presente", "presentation", "activite", "apercu", "decouvrir"}
 
@@ -113,8 +119,12 @@ def _latest_year(company: dict, wanted: str | None) -> str | None:
     return max(years)
 
 
-def _company_scores(tokens: list[str], folded: str, companies: list[dict]) -> list[tuple[int, dict]]:
-    """Note chaque société selon les mots tapés (0 = aucun rapport)."""
+def _company_scores(tokens: list[str], folded: str, companies: list[dict]) -> list[tuple[int, dict, bool]]:
+    """Note chaque société selon les mots tapés (0 = aucun rapport).
+
+    Le 3e élément dit si un mot tapé correspond EXACTEMENT à un
+    mot du nom (même partagé) : c'est un signal de détection
+    fort, même sous le seuil de points (Étape 39)."""
     # Fréquence de chaque mot de nom : un mot partagé par plusieurs
     # sociétés désigne mal (ex. « capital », « bank »).
     word_freq: dict[str, int] = {}
@@ -126,14 +136,26 @@ def _company_scores(tokens: list[str], folded: str, companies: list[dict]) -> li
         for w in words:
             word_freq[w] = word_freq.get(w, 0) + 1
 
-    scored: list[tuple[int, dict]] = []
+    scored: list[tuple[int, dict, bool]] = []
     for c, words in zip(companies, per_company_words):
         score = 0
+        exact = False
+        name_words = _fold(c.get("company", "")).split()
         if _fold(c.get("company", "")) and _fold(c.get("company", "")) in folded:
             score += 120  # le nom complet est tapé
         for t in tokens:
             if t in words:
+                # Un mot d'indicateur (« capital ») ne détecte
+                # pas, même exact : il désigne un chiffre.
+                if t not in _METRIC_WORDS:
+                    exact = True
                 score += 100 if word_freq.get(t, 0) == 1 else 25
+                if name_words and t == name_words[0] and t not in _METRIC_WORDS:
+                    # Le mot tapé COMMENCE le nom (« centrale »
+                    # pour Centrale Danone, pas pour la Banque
+                    # Centrale Populaire) : +20, pour départager
+                    # les mots partagés (Étape 39).
+                    score += 20
             elif len(t) >= 3 and any(w.startswith(t) for w in words):
                 # Préfixe : 3 lettres minimum. À 2 lettres, les
                 # mots-outils français (« de », « le ») devenaient
@@ -144,7 +166,7 @@ def _company_scores(tokens: list[str], folded: str, companies: list[dict]) -> li
             elif len(t) >= 4 and difflib.get_close_matches(t, words, n=1, cutoff=0.8):
                 score += 40  # faute de frappe proche
         if score:
-            scored.append((score, c))
+            scored.append((score, c, exact))
     scored.sort(key=lambda s: (-s[0], s[1].get("company", "")))
     return scored
 
@@ -336,8 +358,11 @@ def suggest_questions(
     # Seuil de détection : un mot partagé seul (ex. « capital »,
     # 25 points) ne « détecte » pas une société — sinon taper
     # « capital social » ne proposerait que les sociétés avec
-    # Capital dans le nom.
-    ranked = [r for r in ranked if r[0] >= 40]
+    # Capital dans le nom. Étape 39 : un mot tapé qui EST un mot
+    # du nom (correspondance exacte) détecte toujours — « centrale »
+    # seul (25 points, partagé avec la Banque Centrale Populaire)
+    # laissait Centrale Danone invisible.
+    ranked = [r for r in ranked if r[0] >= 40 or r[2]]
     metric = _metric_match(tokens)
     statement = _statement_match(tokens)
     presentation = any(t in _PRESENTATION_WORDS for t in tokens)
@@ -407,7 +432,15 @@ def suggest_questions(
             # répondable par le texte). Avant, la liste restait
             # vide : les suggestions « ne marchaient que pour
             # certaines entreprises ».
-            for norm2, phrase2, _w2 in _METRICS:
+            # Pour une banque, l'équivalent du chiffre
+            # d'affaires est le produit net bancaire : on
+            # l'essaie en premier quand le CA tapé n'existe pas
+            # (Étape 39, vu avec « chiffre affaires attij »).
+            candidates = list(_METRICS)
+            if metric[0] == "revenue":
+                candidates.sort(
+                    key=lambda m: 0 if m[0] == "net_banking_income" else 1)
+            for norm2, phrase2, _w2 in candidates:
                 if norm2 == metric[0]:
                     continue
                 q2 = metric_q(primary, phrase2)

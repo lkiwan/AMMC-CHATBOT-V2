@@ -149,6 +149,12 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
   const [sug, setSug] = useState([]);
   const [sugIdx, setSugIdx] = useState(-1);
   const sugTimer = useRef(null);
+  // Numéro de séquence des requêtes de suggestions : seule la
+  // réponse à la DERNIÈRE frappe s'affiche. Sans cela, une
+  // réponse lente pour un texte plus court arrivait après et
+  // écrasait la bonne liste (vu en direct le 4 décembre :
+  // COSUMAR remplacé par des sociétés au hasard).
+  const sugSeq = useRef(0);
   // Le texte pour lequel l'utilisateur a fermé la liste des
   // suggestions avec le petit ✕ : elle ne se rouvre pas tant
   // que le texte ne change pas.
@@ -242,6 +248,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     if (sugTimer.current) clearTimeout(sugTimer.current);
     const needle = v.trim().toLowerCase();
     if (needle.length < 2) {
+      sugSeq.current += 1; // invalide toute réponse en vol
       // Case vidée (ou presque) : le ✕ est oublié — si
       // l'utilisateur retape ensuite, les suggestions
       // reviennent automatiquement, même pour le même texte.
@@ -250,6 +257,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
       setSugIdx(-1);
       return;
     }
+    const seq = ++sugSeq.current;
     sugTimer.current = setTimeout(async () => {
       let serverList = [];
       try {
@@ -258,6 +266,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
       } catch {
         serverList = [];
       }
+      if (seq !== sugSeq.current) return; // une frappe plus récente gagne
       // L'historique obéit aux mêmes règles que le serveur :
       // société sélectionnée -> seules SES questions (et son
       // année) ; sinon, les questions qui contiennent tous les

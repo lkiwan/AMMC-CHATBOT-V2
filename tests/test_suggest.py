@@ -268,3 +268,50 @@ class TestEtape38AllCompanies:
             "quel est le resultat net", companies,
             rng=random.Random(42), available_metrics=avail)
         assert any("SOCIETE 9" in q for q in out)
+
+
+class TestEtape39Detection:
+    """Étape 39 — détection des sociétés à mot partagé et
+    équivalent bancaire du chiffre d'affaires."""
+
+    COMPANIES = [
+        {"company": "CENTRALE DANONE",
+         "company_normalized": "centrale_danone", "sector": "Agro",
+         "years": ["2025", "2021"]},
+        {"company": "BANQUE CENTRALE POPULAIRE",
+         "company_normalized": "banque_centrale_populaire",
+         "sector": "Banques", "years": ["2025", "2021"]},
+        {"company": "ATTIJARIWAFA BANK",
+         "company_normalized": "attijariwafa_bank",
+         "sector": "Banques", "years": ["2025", "2021"]},
+    ]
+
+    def test_centrale_alone_detects_centrale_danone(self):
+        # « centrale » est partagé (25 points) : avant l'Étape 39,
+        # sous le seuil de 40, aucune société n'était détectée.
+        # Le mot COMMENCE le nom de Centrale Danone : c'est elle
+        # la principale, pas la Banque Centrale Populaire.
+        avail = {("centrale_danone", "net_income", "2021"),
+                 ("banque_centrale_populaire", "net_income", "2021")}
+        out = suggest_questions(
+            "resultat net centrale", self.COMPANIES,
+            available_metrics=avail)
+        assert out
+        # out[0] peut être la continuation du texte tapé ; la
+        # suggestion canonique doit nommer Centrale Danone, et
+        # la Banque Centrale Populaire ne doit pas passer devant.
+        assert any("CENTRALE DANONE" in q for q in out)
+        assert not any("BANQUE CENTRALE" in q for q in out)
+
+    def test_bank_revenue_falls_back_to_pnb(self):
+        # « chiffre affaires attij » : une banque n'a pas de CA,
+        # l'équivalent proposé doit être le PNB, pas les
+        # capitaux propres.
+        avail = {("attijariwafa_bank", "net_banking_income", "2025"),
+                 ("attijariwafa_bank", "equity", "2025")}
+        out = suggest_questions(
+            "chiffre affaires attij", self.COMPANIES,
+            available_metrics=avail)
+        assert out
+        assert any("produit net bancaire" in q for q in out)
+        assert any("ATTIJARIWAFA" in q for q in out)
