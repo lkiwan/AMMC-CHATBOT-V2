@@ -203,6 +203,18 @@ def _build_completion(
     if not tokens:
         return None
 
+    # 0) Étape 34 : année en cours de frappe (« en 20 »,
+    #    « en 202 ») — on complète CE jeton au lieu d'ajouter une
+    #    deuxième année plus loin (audit du 4 décembre 2026 : la
+    #    suggestion devenait « … en 20 de COSUMAR en 2021 ? »).
+    partial = re.search(r"\ben\s+(\d{1,3})\s*$", _fold(out))
+    if partial:
+        if year and year.startswith(partial.group(1)):
+            out = re.sub(r"\d{1,3}\s*$", year, out)
+        else:
+            out = re.sub(r"\d{1,3}\s*$", "", out).rstrip()
+        tokens = re.findall(r"\b\w+\b", _fold(out))
+
     # 1) Dernier mot tronqué -> mot complet (société ou indicateur).
     targets: list[str] = []
     if metric:
@@ -253,11 +265,16 @@ def _build_completion(
                     tokens = re.findall(r"\b\w+\b", _fold(out))
 
     # 3) Société absente -> ajoutée (avant un « en » final, pour
-    #    garder « … de CIH BANK en 2025 » et non « en de CIH BANK »).
+    #    garder « … de CIH BANK en 2025 » et non « en de CIH BANK » ;
+    #    Étape 34 : aussi avant une année déjà complète).
     name = company.get("company", "")
     name_words = [w for w in _fold(name).split() if len(w) >= 3]
     if name and not any(w in tokens for w in name_words):
-        if tokens and tokens[-1] == "en":
+        year_tail = re.search(r"\s+en\s+(?:19|20)\d{2}\s*$", out)
+        if year_tail:
+            out = (out[:year_tail.start()] + f" {_de(name)}"
+                   + out[year_tail.start():])
+        elif tokens and tokens[-1] == "en":
             out = re.sub(r"\ben\s*$", "", out, flags=re.I).rstrip()
             out = f"{out} {_de(name)} en"
         else:

@@ -181,3 +181,29 @@ class TestAnswerableOnly:
             "bilan cih", COMPANIES, available_statements=avail
         )
         assert out2 == []
+
+
+class TestEtape34YearCompletion:
+    """La complétion pendant la frappe d'une année : compléter
+    le jeton en cours, jamais ajouter une deuxième année
+    (audit du 4 décembre 2026)."""
+
+    AVAIL = {("cosumar", "net_income", "2021")}
+
+    def test_partial_year_completed(self):
+        out = suggest_questions(
+            "quel est le resultat net de cos en 20", COMPANIES,
+            available_metrics=self.AVAIL)
+        assert out
+        first = out[0]
+        assert "en 20 de" not in first
+        assert first.count("2021") == 1
+        assert "COSUMAR en 2021" in first
+
+    def test_partial_year_202(self):
+        out = suggest_questions(
+            "quel est le resultat net de cos en 202", COMPANIES,
+            available_metrics=self.AVAIL)
+        assert out
+        assert "en 202 de" not in out[0]
+        assert "COSUMAR en 2021" in out[0]

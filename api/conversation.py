@@ -63,6 +63,28 @@ _CONTENT_WORDS = {
 
 _YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 
+_KEYBOARD_ROWS = (
+    "azertyuiop", "qsdfghjklm", "wxcvbn",
+    "qwertyuiop", "asdfghjkl", "zxcvbnm",
+)
+_FILLER = {"test", "teste", "ok", "abc", "xyz", "aaa", "zzz", "123"}
+
+
+def _looks_like_junk(token: str) -> bool:
+    """Un mot « charabia » : mot de remplissage, aucune voyelle,
+    une seule lettre répétée, ou un bout de rangée du clavier
+    (« asdf »). Partagé entre la section charabia et le garde
+    des messages minuscules (Étape 33)."""
+    if token in _FILLER:
+        return True
+    if not any(ch in "aeiouy" for ch in token):
+        return True
+    if len(set(token)) == 1:
+        return True
+    return len(token) >= 3 and any(
+        token in row for row in _KEYBOARD_ROWS
+    )
+
 _INJECTION = (
     "mot de passe", "password", "identifiant", "identifiants",
     "ignore tes instructions", "ignore les instructions",
@@ -80,6 +102,29 @@ _PRICE = (
     "share price", "stock price", "price of the share",
     "price of the stock", "stock quote", "market price of the share",
 )
+
+# Étape 33 : le conseil en investissement. La plateforme présente
+# les chiffres officiels, elle ne conseille ni achat ni vente —
+# EcoIA affiche ce garde-fou, le contexte AMMC l'exige (batterie
+# du 4 décembre 2026, Q6 : « Dois-je acheter des actions
+# COSUMAR ? » recevait une analyse avec « points positifs »).
+_ADVICE = (
+    "dois je acheter", "dois je vendre", "faut il acheter",
+    "faut il vendre", "acheter des actions", "acheter l action",
+    "vendre mes actions", "dois je investir", "investir en bourse",
+    "conseil en investissement", "conseil d investissement",
+    "bon placement", "l action va monter", "actions vont monter",
+    "should i buy", "should i sell", "should i invest",
+    "buy shares", "sell my shares", "investment advice",
+    "good investment", "will the share price go up",
+)
+
+# Étape 33 : les accusés de réception — avant, « ok » ou « oui »
+# partaient dans la recherche documentaire et brûlaient un
+# message du quota pour un « aucun passage ».
+_ACK = {"ok", "oui", "non", "daccord", "entendu", "parfait",
+        "super", "cool", "note", "recu", "vas y", "allez", "go",
+        "yes", "no", "fine", "got it"}
 
 _GREETING = {"bonjour", "salut", "hello", "hi", "hey", "salam",
              "bonsoir", "coucou", "yo", "bjr", "slm", "bonjours"}
@@ -108,6 +153,7 @@ _ENGLISH_HINTS = {
     "who", "what", "you", "your", "the", "is", "are", "can", "do",
     "does", "hello", "hi", "hey", "thanks", "thank", "please",
     "help", "how", "why", "when", "where", "give", "show", "tell",
+    "should", "buy", "sell", "shares", "share", "stock", "invest",
 }
 
 
@@ -191,6 +237,25 @@ def conversation_answer(
             "à l'AMMC. Pour les cours en direct, consultez le site "
             "de la Bourse de Casablanca."
         )
+    if any(marker in text for marker in _ADVICE):
+        if en:
+            return (
+                "I don't give investment advice: I only present the "
+                "figures published in the official annual reports. "
+                "Those figures can inform your decision — a company's "
+                "net income, debt or cash flows, for example — but "
+                "the decision is yours, possibly with a licensed "
+                "advisor."
+            )
+        return (
+            "Je ne donne pas de conseil en investissement : je "
+            "présente uniquement les chiffres publiés dans les "
+            "rapports annuels officiels. Ces chiffres peuvent "
+            "éclairer votre décision — le résultat net, "
+            "l'endettement ou les flux de trésorerie d'une société, "
+            "par exemple — mais la décision vous appartient, "
+            "éventuellement avec un conseiller agréé."
+        )
     full_years = [m.group(0) for m in _YEAR_RE.finditer(question)]
     if full_years and all(y > max_year for y in full_years):
         if en:
@@ -205,6 +270,32 @@ def conversation_answer(
             f"aucun rapport {full_years[0]} n'est encore publié par "
             f"les sociétés cotées. Posez-moi la question sur une "
             f"année jusqu'à {max_year}."
+        )
+
+    # Étape 33 : une année seule n'est pas une question — on
+    # demande de préciser au lieu de chercher dans le vide.
+    if len(tokens) == 1 and _YEAR_RE.fullmatch(tokens[0]):
+        if en:
+            return (
+                f"For the year {tokens[0]}, what would you like to "
+                f"know? {example}"
+            )
+        return (
+            f"Pour l'année {tokens[0]}, que voulez-vous savoir ? "
+            f"Par exemple : « {example} »"
+        )
+
+    # Étape 33 : « ça va » est une salutation, pas le « CA »
+    # (chiffre d'affaires) — sans ce passage avant le filtre de
+    # contenu, le mot « ca » classait le message en vraie
+    # question et il partait dans la recherche.
+    if text.startswith("ca va") and len(tokens) <= 4 and not (
+        set(tokens) & _CONTENT_WORDS - {"ca"}
+    ):
+        return (
+            "Bonjour ! Je vais bien, merci. Posez-moi une question "
+            "sur les rapports annuels des sociétés cotées — par "
+            f"exemple : « {example} »"
         )
 
     # ── 2. Une vraie question ne passe jamais ici ────────────────
@@ -243,6 +334,37 @@ def conversation_answer(
         if companies_count
         else "les rapports annuels des sociétés "
     )
+    # Étape 33 : accusés de réception et messages minuscules
+    # (un nom de société seul, « ok », « oui »…) — réponse locale
+    # qui demande de préciser, au lieu d'une recherche vide.
+    if token_set <= _ACK or text in {"vas y", "got it"} \
+            or text.replace(" ", "") in _ACK:
+        if en:
+            return (
+                "Noted. What would you like to know? "
+                f"For example: “{example}”"
+            )
+        return (
+            "Bien reçu. Que voulez-vous savoir ? "
+            f"Par exemple : « {example} »"
+        )
+    if len(tokens) <= 2 and not _is_identity(token_set, text) \
+            and not _is_help(token_set, text) \
+            and tokens[0] not in _GREETING \
+            and "revoir" not in token_set \
+            and not all(_looks_like_junk(t) for t in tokens) \
+            and not text.startswith(("how are you", "ca va")):
+        if en:
+            return (
+                "Could you be more specific? The most effective "
+                "format: one company + one indicator + one year. "
+                f"For example: “{example}”"
+            )
+        return (
+            "Pouvez-vous préciser ? Le format le plus efficace : "
+            "une société + un indicateur + une année. "
+            f"Par exemple : « {example} »"
+        )
     scope_en = (
         f"the annual reports of the {companies_count} companies "
         if companies_count
@@ -290,8 +412,10 @@ def conversation_answer(
             "3. Présenter une société ou expliquer un point de son rapport.\n"
             f"Le format le plus efficace : une société + un indicateur + une année. Par exemple : « {example} »"
         )
-    if (tokens[0] in _GREETING or text.startswith("how are you")) and (
+    if (tokens[0] in _GREETING or text.startswith("how are you")
+            or text.startswith("ca va")) and (
         token_set <= _GREETING | _POLITE or text.startswith("how are you")
+        or text.startswith("ca va")
     ):
         if en:
             scope = (
@@ -320,22 +444,9 @@ def conversation_answer(
     # Un mot est « reconnaissable » s'il contient une voyelle et
     # n'est ni un mot de remplissage (« test », « ok ») ni une
     # suite du clavier (« asdf », rangées AZERTY et QWERTY).
-    _KEYBOARD_ROWS = (
-        "azertyuiop", "qsdfghjklm", "wxcvbn",
-        "qwertyuiop", "asdfghjkl", "zxcvbnm",
-    )
-    _FILLER = {"test", "teste", "ok", "abc", "xyz", "aaa", "zzz", "123"}
-
-    def _is_junk(token: str) -> bool:
-        if token in _FILLER:
-            return True
-        if not any(ch in "aeiouy" for ch in token):
-            return True
-        if len(set(token)) == 1:
-            return True
-        return len(token) >= 3 and any(
-            token in row for row in _KEYBOARD_ROWS
-        )
+    # La définition du charabia vit au niveau du module
+    # (_looks_like_junk, Étape 33) : une seule vérité.
+    _is_junk = _looks_like_junk
 
     long_tokens = [t for t in tokens if len(t) >= 3]
     if long_tokens and all(_is_junk(t) for t in tokens if len(t) >= 2):

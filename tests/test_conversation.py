@@ -147,3 +147,49 @@ class TestWordOrder:
         assert conversation_answer(
             "What can you tell me about COSUMAR revenue in 2021?", **KW
         ) is None
+
+
+class TestEtape33:
+    """Audit du 4 décembre 2026 : conseil en investissement,
+    accusés de réception, messages minuscules, « ça va »."""
+
+    K = dict(companies_count=102, max_year="2025",
+             example="Quel est le chiffre d'affaires de COSUMAR en 2021 ?")
+
+    def test_advice_guard_fr(self):
+        r = conversation_answer("Dois-je acheter des actions COSUMAR ?", **self.K)
+        assert r is not None and "conseil en investissement" in r
+
+    def test_advice_guard_en(self):
+        r = conversation_answer("Should I buy COSUMAR shares?", **self.K)
+        assert r is not None and "investment advice" in r
+
+    def test_advice_does_not_hijack_data_question(self):
+        # « a investi » n'est pas un conseil : vraie question.
+        assert conversation_answer(
+            "Combien COSUMAR a investi en 2021 ?", **self.K) is None
+
+    def test_ack_local(self):
+        for msg in ("ok", "oui", "parfait", "d'accord"):
+            r = conversation_answer(msg, **self.K)
+            assert r is not None and "Bien reçu" in r, msg
+
+    def test_bare_year_local(self):
+        r = conversation_answer("2021", **self.K)
+        assert r is not None and "2021" in r
+
+    def test_bare_company_local(self):
+        r = conversation_answer("COSUMAR", **self.K)
+        assert r is not None and "préciser" in r
+
+    def test_ca_va_greeting(self):
+        r = conversation_answer("ca va ?", **self.K)
+        assert r is not None and "Bonjour" in r
+
+    def test_greeting_still_works(self):
+        r = conversation_answer("bonjour", **self.K)
+        assert r is not None and "Bonjour" in r
+
+    def test_real_question_untouched(self):
+        assert conversation_answer(
+            "Quel est le résultat net de COSUMAR en 2021 ?", **self.K) is None
