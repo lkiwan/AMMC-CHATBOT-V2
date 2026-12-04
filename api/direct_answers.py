@@ -156,7 +156,14 @@ def _wanted_year(year) -> int | None:
 def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
     """La meilleure ligne par année pour un indicateur : confiance
     la plus haute ; à égalité, le rapport de l'année elle-même
-    plutôt que la colonne comparative du rapport suivant."""
+    plutôt que la colonne comparative du rapport suivant.
+
+    Étape 28b : à année égale, une ligne dont l'unité est
+    monétaire (MAD/KMAD/MMAD) passe AVANT une ligne d'unité non
+    monétaire (« % ») — pour un montant, une unité « % » est une
+    erreur d'extraction, et elle empoisonnait les comparaisons
+    (CIH 2021). S'il n'existe que la ligne fautive, elle reste
+    choisie : on affiche ce qui est stocké, sans inventer."""
     rows = (
         db.query(FinancialMetric)
         .filter(
@@ -175,7 +182,11 @@ def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
             continue
         cur_own = 1 if _report_year(db, current) == current.year else 0
         new_own = 1 if _report_year(db, row) == row.year else 0
-        if (float(row.confidence), new_own) > (float(current.confidence), cur_own):
+        cur_money = 1 if (current.unit or "MAD").upper() in _UNIT_TO_MAD else 0
+        new_money = 1 if (row.unit or "MAD").upper() in _UNIT_TO_MAD else 0
+        if (new_money, float(row.confidence), new_own) > (
+            cur_money, float(current.confidence), cur_own
+        ):
             best[row.year] = row
     return best
 

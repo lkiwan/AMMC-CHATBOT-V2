@@ -100,6 +100,25 @@ class TestComparisonUnits:
             "Compare le chiffre d'affaires de COSUMAR et de CIH en 2021", 2021
         ) is None
 
+    def test_money_unit_preferred_over_percent(self, unit_db):
+        # Une ligne « % » très confiante ne doit pas battre la
+        # ligne monétaire du même indicateur (Étape 28b).
+        db = unit_db()
+        cosumar = db.query(Company).filter_by(normalized_name="cosumar").first()
+        report = db.query(Report).filter_by(company_id=cosumar.id).first()
+        bad = _metric(cosumar, report, 2021, 5.0, "%")
+        bad.confidence = 0.99  # plus confiante, mais unité fausse
+        db.add(bad)
+        db.commit()
+        db.close()
+        out = da.metric_answer(
+            "Quel est le chiffre d'affaires de COSUMAR en 2021 ?",
+            "cosumar", 2021,
+        )
+        assert out is not None
+        text, _sources = out
+        assert "9 112,5" in text
+
 
 class TestAllYearsUnitGuard:
     def test_deviant_year_flagged(self):
