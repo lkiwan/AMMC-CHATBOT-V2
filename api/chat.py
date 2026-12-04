@@ -516,6 +516,49 @@ def _sources(hits: list[dict]) -> list[dict]:
     return sorted(by_page.values(), key=lambda s: s["label"])
 
 
+# Étape 28 — un refus du modèle ne doit pas porter de sources :
+# la batterie pièges du 4 décembre 2026 a montré un refus pour
+# Royal Air Maroc (hors corpus) décoré de pastilles AL Omrane,
+# LYDEC et Mutandis. Quand le texte final est un refus, les
+# sources sont retirées — elles ne prouvent rien.
+_REFUSAL_MARKERS = (
+    "n'est pas presente", "n'est pas present", "pas presente dans le contexte",
+    "n'est pas mentionne", "n'apparait pas", "pas pu generer de reponse",
+    "l'information demandee", "aucune donnee", "ne comporte pas",
+    "ne mentionne pas", "is not present", "not mentioned",
+    "no information", "not available in the provided",
+    "n'est pas indique", "pas indique dans",
+)
+
+
+def _is_refusal(text: str) -> bool:
+    folded = _fold(text or "")
+    return any(marker in folded for marker in _REFUSAL_MARKERS)
+
+
+def _resolve_sector(question: str, sector: str | None) -> str | None:
+    """Étape 28 — question thématique (« Parle-moi des banques ») :
+    si un mot distinctif d'un secteur du corpus apparaît dans la
+    question, la recherche est filtrée sur ce secteur au lieu de
+    pêcher dans tout le corpus. Les secteurs viennent des
+    métadonnées réelles ; un mot doit appartenir à UN seul
+    secteur pour compter."""
+    if sector:
+        return sector
+    meta = _get_scraper_meta()
+    sectors = {m.get("sector") for m in meta.values() if m.get("sector")}
+    q_tokens = set(_fold(question).split())
+    owners: dict[str, set[str]] = {}
+    for name in sectors:
+        for token in re.split(r"[_\s\-]+", _fold(name)):
+            if len(token) >= 4:
+                owners.setdefault(token, set()).add(name)
+    for token in q_tokens:
+        if token in owners and len(owners[token]) == 1:
+            return next(iter(owners[token]))
+    return None
+
+
 def _verified_hits(collection, question, rapport, company, year, sector):
     """Étape 27 — vérification avant refus (demande d'Omar, 4
     décembre 2026) : avant de répondre « pas trouvé », on
@@ -621,7 +664,8 @@ def answer_stream(
 
     effective_year = _resolve_year(question, year)
     effective_company = _resolve_company(question, company)
-    hits = _verified_hits(collection, question, rapport, effective_company, effective_year, sector)
+    effective_sector = sector if effective_company else _resolve_sector(question, sector)
+    hits = _verified_hits(collection, question, rapport, effective_company, effective_year, effective_sector)
     if not hits:
         yield (_no_hit_guidance(effective_company), [])
         return
@@ -634,13 +678,14 @@ def answer_stream(
             model=LLM_MODEL, messages=messages, temperature=0.2, max_tokens=600
         )
         if not response.choices or not response.choices[0].message:
-            yield ("L'API a retourne une reponse vide.", sources)
+            yield ("L'API a retourne une reponse vide.", [])
             return
         reply = response.choices[0].message.content or ""
         if not reply.strip():
-            yield ("Le modèle n'a pas pu générer de réponse pour cette question.", sources)
+            yield ("Le modèle n'a pas pu générer de réponse pour cette question.", [])
             return
-        yield (_dedup(reply), sources)
+        # Étape 28 : un refus ne porte pas de sources.
+        yield (_dedup(reply), [] if _is_refusal(reply) else sources)
     except Exception as exc:
         yield (_offline_answer(hits, exc), sources)
 
@@ -693,7 +738,8 @@ def answer_stream_tokens(
 
     effective_year = _resolve_year(question, year)
     effective_company = _resolve_company(question, company)
-    hits = _verified_hits(collection, question, rapport, effective_company, effective_year, sector)
+    effective_sector = sector if effective_company else _resolve_sector(question, sector)
+    hits = _verified_hits(collection, question, rapport, effective_company, effective_year, effective_sector)
     if not hits:
         yield (_no_hit_guidance(effective_company), [])
         return
@@ -712,9 +758,10 @@ def answer_stream_tokens(
                 full += delta
                 yield (delta, None)
         if not full.strip():
-            yield ("Le modèle n'a pas pu générer de réponse pour cette question.", sources)
+            yield ("Le modèle n'a pas pu générer de réponse pour cette question.", [])
         else:
-            yield ("", sources)
+            # Étape 28 : un refus ne porte pas de sources.
+            yield ("", [] if _is_refusal(full) else sources)
     except Exception as exc:
         yield (_offline_answer(hits, exc), sources)
 

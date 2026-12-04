@@ -52,6 +52,32 @@ _UNIT_LABELS = {
     "MMAD": "millions de MAD",
 }
 
+# Conversion vers le MAD — Étape 28 : comparer ou aligner des
+# montants exige une unité COMMUNE. L'ancien code étiquetait les
+# deux sociétés avec l'unité de la première (la batterie pièges
+# du 4 décembre 2026 a affiché un écart en « % » parce que la
+# ligne CIH portait cette unité). Une unité inconnue ou non
+# monétaire (« % ») rend les montants incomparables : on rend
+# None et le chat suit son chemin normal.
+_UNIT_TO_MAD = {"MAD": 1.0, "KMAD": 1_000.0, "MMAD": 1_000_000.0}
+
+
+def _to_mad(value, unit) -> float | None:
+    mult = _UNIT_TO_MAD.get((unit or "MAD").upper())
+    if mult is None or value is None:
+        return None
+    return float(value) * mult
+
+
+def _display_unit(mad_values: list[float]) -> tuple[str, float]:
+    """L'unité d'affichage selon le plus grand montant (en MAD)."""
+    biggest = max((abs(v) for v in mad_values), default=0.0)
+    if biggest >= 1_000_000:
+        return "millions de MAD", 1_000_000.0
+    if biggest >= 1_000:
+        return "milliers de MAD", 1_000.0
+    return "MAD", 1.0
+
 _GENERIC_TOKENS = {
     "bank", "banque", "capital", "holding", "groupe", "group",
     "maroc", "societe", "compagnie", "industries", "international",
@@ -206,6 +232,34 @@ def _render_all_years(
             f"{_UNIT_LABELS.get(best[y].unit or 'MAD', best[y].unit or 'MAD')} |"
             for y in years
         ]
+        # Étape 28 : garde-fou d'incohérence — converties en MAD,
+        # les années doivent rester du même ordre de grandeur ;
+        # une année 20 fois plus petite ou plus grande que la
+        # médiane a presque sûrement une unité fausse en base
+        # (COSUMAR 2023/2024 étiquetées « milliers » pour des
+        # montants en millions). On la signale au lieu de servir
+        # un tableau faux en silence.
+        converted = {
+            y: mad
+            for y in years
+            if (mad := _to_mad(best[y].value, best[y].unit)) is not None
+        }
+        if len(converted) >= 3:
+            ordered = sorted(abs(v) for v in converted.values())
+            median = ordered[len(ordered) // 2]
+            if median > 0:
+                deviant = [
+                    y for y, v in converted.items()
+                    if abs(v) > 20 * median or abs(v) < median / 20
+                ]
+                if deviant:
+                    lines += [
+                        "",
+                        f"⚠ Année(s) {', '.join(str(y) for y in deviant)} : "
+                        "l'unité stockée rend le montant incohérent avec "
+                        "les autres années — probablement une erreur "
+                        "d'unité à l'extraction ; vérifiez dans le PDF.",
+                    ]
     lines += [
         "",
         "Chiffres extraits des rapports annuels — base structurée, "
@@ -312,17 +366,23 @@ def comparison_answer(
             # Le rendu se fait DANS la session : après fermeture,
             # les objets détachés ne répondent plus.
             (c1, r1, s1), (c2, r2, s2) = parts
-            unit = _UNIT_LABELS.get(r1.unit or "MAD", r1.unit or "MAD")
+            # Étape 28 : conversion dans une unité commune avant
+            # tout affichage ; unité non monétaire = incomparable.
+            mad1 = _to_mad(r1.value, r1.unit)
+            mad2 = _to_mad(r2.value, r2.unit)
+            if mad1 is None or mad2 is None:
+                return None
+            unit, divisor = _display_unit([mad1, mad2])
             lines = [
                 f"### {r1.metric_name} ({wanted}) — comparaison",
                 "",
                 f"| Société | Montant ({unit}) |",
                 "| --- | --- |",
-                f"| {c1.name} | {_fmt(r1.value)} |",
-                f"| {c2.name} | {_fmt(r2.value)} |",
+                f"| {c1.name} | {_fmt(mad1 / divisor)} |",
+                f"| {c2.name} | {_fmt(mad2 / divisor)} |",
                 "",
-                f"Écart : **{_fmt(abs(float(r1.value) - float(r2.value)))} {unit}** "
-                f"en faveur de {c1.name if float(r1.value) >= float(r2.value) else c2.name}.",
+                f"Écart : **{_fmt(abs(mad1 - mad2) / divisor)} {unit}** "
+                f"en faveur de {c1.name if mad1 >= mad2 else c2.name}.",
                 "",
                 "Chiffres extraits des rapports annuels — base structurée, "
                 "recopiés sans calcul du modèle.",
