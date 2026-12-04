@@ -221,13 +221,35 @@ def _source_for(db, company: Company, row: FinancialMetric) -> dict:
     }
 
 
+def _label_for(normalized: str, fallback: str) -> str:
+    """Le libellé français propre d'un indicateur (« Résultat
+    net »), au lieu du libellé brut stocké — qui peut être un
+    en-tête de tableau entier de 300 caractères (batterie du
+    4 décembre 2026, Q3). Les phrases canoniques vivent dans le
+    suggesteur ; on retire l'article et on met la majuscule."""
+    try:
+        from api.suggest import _METRICS
+
+        for norm, phrase, _words in _METRICS:
+            if norm == normalized:
+                label = phrase
+                for article in ("le ", "la ", "les ", "l'"):
+                    if label.startswith(article):
+                        label = label[len(article):]
+                        break
+                return label[:1].upper() + label[1:]
+    except Exception:
+        pass
+    return fallback[:80]
+
+
 def _render_single(company: Company, row: FinancialMetric, source: dict) -> str:
     # Étape 29b : sans unité stockée, on affiche le chiffre tel
     # quel en disant que l'échelle est inconnue — jamais « MAD »
     # deviné.
     if not row.unit:
         return (
-            f"**{row.metric_name} — {company.name} ({row.year}) : "
+            f"**{_label_for(row.normalized_metric_name, row.metric_name)} — {company.name} ({row.year}) : "
             f"{_fmt(row.value)}** (unité non précisée dans le "
             f"tableau source — échelle inconnue)\n\n"
             f"Chiffre extrait du rapport annuel (p.{source['page']}) — "
@@ -235,7 +257,7 @@ def _render_single(company: Company, row: FinancialMetric, source: dict) -> str:
         )
     unit = _UNIT_LABELS.get(row.unit, row.unit)
     return (
-        f"**{row.metric_name} — {company.name} ({row.year}) : "
+        f"**{_label_for(row.normalized_metric_name, row.metric_name)} — {company.name} ({row.year}) : "
         f"{_fmt(row.value)} {unit}**\n\n"
         f"Chiffre extrait du rapport annuel (p.{source['page']}) — "
         f"base structurée, recopié sans calcul du modèle."
@@ -356,7 +378,7 @@ def _build(
             source = _source_for(db, company, row)
             return _render_single(company, row, source), [source]
         sources = [_source_for(db, company, best[y]) for y in sorted(best)]
-        label = best[max(best)].metric_name
+        label = _label_for(metric, best[max(best)].metric_name)
         return _render_all_years(company, label, best, sources), sources
     finally:
         db.close()

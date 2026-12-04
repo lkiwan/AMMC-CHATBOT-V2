@@ -51,9 +51,9 @@ from openai import OpenAI
 from config import (CHROMA_DIR, CHUNKS_DIR, GLOBAL_COLLECTION, HISTORY_LIMIT,
                     LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, TOP_K)
 
-from api.statement_tables import statement_answer
+from api.statement_tables import detect_statement_kind, statement_answer
 from api.direct_answers import comparison_answer, metric_answer
-from api.ratios import ratio_answer
+from api.ratios import ratio_answer, ratio_comparison_answer
 from api.conversation import conversation_answer
 
 
@@ -529,6 +529,12 @@ _REFUSAL_MARKERS = (
     "ne mentionne pas", "is not present", "not mentioned",
     "no information", "not available in the provided",
     "n'est pas indique", "pas indique dans",
+    # Étape 33 : formulations vues en direct le 4 décembre 2026
+    # (batterie Q9/Q13) — le refus partait AVEC ses sources.
+    "ne comporte aucune", "ne figurent pas", "ne figure pas",
+    "aucune information", "aucune mention",
+    "le contexte ne contient pas", "ne contient pas l'information",
+    "pas disponible dans le contexte",
 )
 
 
@@ -653,12 +659,20 @@ def answer_stream(
     # — exacts, avec leur page, sans passer par le modèle.
     # Étape 26 d'abord : un ratio (marge nette, ROE…) est CALCULÉ
     # par le programme à partir de deux chiffres de la base —
-    # jamais par le modèle.
-    direct = ratio_answer(
-        question, _resolve_company(question, company), _resolve_year(question, year)
-    ) or comparison_answer(question, _resolve_year(question, year)) or metric_answer(
-        question, _resolve_company(question, company), _resolve_year(question, year)
-    )
+    # jamais par le modèle. Étape 36 : la comparaison de ratios.
+    # Étape 35 : si un ÉTAT est demandé mais absent de la base
+    # (table is None), on ne sert pas un chiffre simple à la
+    # place — le guide honnête plus bas répondra.
+    if detect_statement_kind(question) is not None and table is None:
+        direct = None
+    else:
+        direct = ratio_comparison_answer(
+            question, _resolve_year(question, year)
+        ) or ratio_answer(
+            question, _resolve_company(question, company), _resolve_year(question, year)
+        ) or comparison_answer(question, _resolve_year(question, year)) or metric_answer(
+            question, _resolve_company(question, company), _resolve_year(question, year)
+        )
     if direct is not None:
         yield direct
         return
@@ -729,11 +743,17 @@ def answer_stream_tokens(
 
     # Réponses directes (Étape 22), comme dans answer_stream.
     # Étape 26 : les ratios d'abord, comme dans answer_stream.
-    direct = ratio_answer(
-        question, _resolve_company(question, company), _resolve_year(question, year)
-    ) or comparison_answer(question, _resolve_year(question, year)) or metric_answer(
-        question, _resolve_company(question, company), _resolve_year(question, year)
-    )
+    # Étapes 35/36 : comme dans answer_stream.
+    if detect_statement_kind(question) is not None and table is None:
+        direct = None
+    else:
+        direct = ratio_comparison_answer(
+            question, _resolve_year(question, year)
+        ) or ratio_answer(
+            question, _resolve_company(question, company), _resolve_year(question, year)
+        ) or comparison_answer(question, _resolve_year(question, year)) or metric_answer(
+            question, _resolve_company(question, company), _resolve_year(question, year)
+        )
     if direct is not None:
         text, sources = direct
         yield (text, None)

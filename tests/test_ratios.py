@@ -125,3 +125,101 @@ class TestRatios:
             "Quelle est la marge nette de COSUMAR en 2021 ?",
             "cosumar", 2021,
         ) is None
+
+
+class TestEtape31SuspectYears:
+    """Le garde-fou d'unité des ratios : la batterie du
+    4 décembre 2026 a affiché une marge nette de 12 412,9 %
+    parce que le CA 2023 de COSUMAR est stocké « KMAD » pour
+    une valeur en MMAD. L'année incohérente est écartée, jamais
+    affichée."""
+
+    @pytest.fixture()
+    def suspect_db(self, monkeypatch):
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+        Session = sessionmaker(bind=engine)
+        monkeypatch.setattr(da, "SessionLocal", Session)
+        monkeypatch.setattr(da, "_pdf_url", lambda stem: "")
+        db = Session()
+        co = Company(name="COSUMAR", normalized_name="cosumar")
+        db.add(co)
+        db.flush()
+        rep = Report(company_id=co.id, year=2021, pdf_path="x",
+                     chroma_stem="cosumar_2021")
+        db.add(rep)
+        db.flush()
+        rows = [
+            (2020, "net_income", 818.0, "MMAD"),
+            (2020, "revenue", 8630.2, "MMAD"),
+            (2021, "net_income", 840.7, "MMAD"),
+            (2021, "revenue", 9112.5, "MMAD"),
+            (2022, "net_income", 826.6, "MMAD"),
+            (2022, "revenue", 9800.0, "MMAD"),
+            # l'année empoisonnée : valeur MMAD, étiquette KMAD
+            (2023, "net_income", 1136.9, "MMAD"),
+            (2023, "revenue", 9159.0, "KMAD"),
+        ]
+        for year, name, value, unit in rows:
+            db.add(_metric(co, rep, year, name, value, unit))
+        db.commit()
+        db.close()
+        return Session
+
+    def test_all_years_skips_suspect(self, suspect_db):
+        out = ratio_answer(
+            "Donne-moi la marge nette de COSUMAR", "cosumar", None
+        )
+        assert out is not None
+        text, _ = out
+        assert "12 412" not in text
+        assert "| 2021 | 9,2 %" in text
+        assert "2023" in text and "écartée" in text  # le pied de note
+
+    def test_single_suspect_year_abstains(self, suspect_db):
+        assert ratio_answer(
+            "Quelle est la marge nette de COSUMAR en 2023 ?",
+            "cosumar", 2023,
+        ) is None
+        assert ratio_answer(
+            "Quelle est la marge nette de COSUMAR en 2021 ?",
+            "cosumar", 2021,
+        ) is not None
+
+
+class TestEtape36Comparison:
+    def test_compare_two_companies(self, ratio_db, monkeypatch):
+        import extraction.build_index as bi
+        monkeypatch.setattr(bi, "load_scraper_meta", lambda: {
+            "cosumar_2021": {"company": "COSUMAR",
+                             "company_normalized": "cosumar",
+                             "document_url": ""},
+            "cih_bank_2021": {"company": "CIH BANK",
+                              "company_normalized": "cih_bank",
+                              "document_url": ""},
+        })
+        Session = ratio_db()
+        db = Session()
+        cih = Company(name="CIH BANK", normalized_name="cih_bank")
+        db.add(cih)
+        db.flush()
+        rep = Report(company_id=cih.id, year=2021, pdf_path="x",
+                     chroma_stem="cih_bank_2021")
+        db.add(rep)
+        db.flush()
+        db.add_all([
+            _metric(cih, rep, 2021, "net_income", 500.0, "MMAD"),
+            _metric(cih, rep, 2021, "net_banking_income", 5000.0, "MMAD"),
+        ])
+        db.commit()
+        db.close()
+        from api.ratios import ratio_comparison_answer
+        out = ratio_comparison_answer(
+            "Compare la marge nette de COSUMAR et de CIH Bank en 2021",
+            2021,
+        )
+        assert out is not None
+        text, _ = out
+        assert "9,2 %" in text      # COSUMAR
+        assert "10 %" in text       # CIH : 500 / 5 000 (PNB)
+        assert "Écart" in text

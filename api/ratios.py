@@ -90,6 +90,31 @@ def _detect_ratio(question: str):
     return None
 
 
+def _suspect_years(rows: dict) -> set[int]:
+    """Les années dont la valeur, convertie en MAD, s'écarte de
+    plus de 20 fois de la médiane des autres années : la signature
+    d'une erreur d'unité à l'extraction (le garde-fou de
+    l'Étape 28, appliqué ici aux ingrédients des ratios — sans
+    lui, la batterie du 4 décembre 2026 a affiché une marge
+    nette de 12 412,9 %). Moins de 3 années : on ne peut pas
+    juger, aucun suspect."""
+    converted = {}
+    for y, row in rows.items():
+        v = da._to_mad(row.value, row.unit)
+        if v is not None and v != 0:
+            converted[y] = abs(v)
+    if len(converted) < 3:
+        return set()
+    ordered = sorted(converted.values())
+    median = ordered[len(ordered) // 2]
+    if median <= 0:
+        return set()
+    return {
+        y for y, v in converted.items()
+        if v > 20 * median or v < median / 20
+    }
+
+
 def _operand_rows(db, company, candidates):
     """Les meilleures lignes du premier indicateur candidat qui
     a des données : {année: ligne}."""
@@ -157,8 +182,14 @@ def ratio_answer(question, company_normalized, year=None):
             common = sorted(set(num_rows) & set(den_rows))
             if not common:
                 return None
+            # Étape 31 : les années dont un ingrédient porte une
+            # unité incohérente avec les autres années sont
+            # écartées — jamais un ratio absurde affiché.
+            suspects = _suspect_years(num_rows) | _suspect_years(den_rows)
 
             if wanted is not None:
+                if wanted in suspects:
+                    return None
                 got = _ratio_value(
                     db, company, num_candidates, den_candidates, wanted
                 )
@@ -188,7 +219,11 @@ def ratio_answer(question, company_normalized, year=None):
             ]
             sources: list[dict] = []
             used = 0
+            skipped: list[int] = []
             for y in common:
+                if y in suspects:
+                    skipped.append(y)
+                    continue
                 got = _ratio_value(
                     db, company, num_candidates, den_candidates, y
                 )
@@ -206,6 +241,15 @@ def ratio_answer(question, company_normalized, year=None):
                 used += 1
             if not used:
                 return None
+            if skipped:
+                years_txt = ", ".join(str(y) for y in skipped)
+                lines += [
+                    "",
+                    f"⚠ Année(s) {years_txt} écartée(s) : "
+                    f"l'unité stockée d'un ingrédient est "
+                    f"incohérente avec les autres années (erreur "
+                    f"d'unité probable à l'extraction).",
+                ]
             lines += [
                 "",
                 "Ratios calculés par le programme à partir des "
@@ -217,4 +261,95 @@ def ratio_answer(question, company_normalized, year=None):
             db.close()
     except Exception as exc:  # base éteinte, table absente, etc.
         print(f"[ratio] indisponible ({type(exc).__name__}: {exc})")
+        return None
+
+
+def ratio_comparison_answer(question, year=None):
+    """Étape 36 — comparer le MÊME ratio pour deux sociétés.
+
+    La comparaison d'indicateurs existe depuis l'Étape 22, pas
+    celle de ratios : le modèle répondait « aucun chiffre » alors
+    que la plateforme sait calculer les deux côtés (batterie du
+    4 décembre 2026, Q13). Ici, chaque côté est calculé par le
+    programme ; un côté non calculable (ingrédient manquant ou
+    échelle inconnue) est dit tel quel, jamais inventé."""
+    detected = _detect_ratio(question)
+    if detected is None:
+        return None
+    label, num_candidates, den_candidates, fmt = detected
+    names = da._companies_in_question(question)
+    if len(names) != 2:
+        return None
+    wanted = da._wanted_year(year)
+    try:
+        db = da.SessionLocal()
+        try:
+            sides = []
+            sources: list[dict] = []
+            for norm in names:
+                company = (
+                    db.query(da.Company)
+                    .filter(da.Company.normalized_name == norm)
+                    .first()
+                )
+                if company is None:
+                    continue
+                _n, num_rows = _operand_rows(db, company, num_candidates)
+                _d, den_rows = _operand_rows(db, company, den_candidates)
+                common = sorted(set(num_rows) & set(den_rows))
+                suspects = _suspect_years(num_rows) | _suspect_years(den_rows)
+                usable = [y for y in common if y not in suspects]
+                y = wanted if wanted in usable else (max(usable) if usable else None)
+                if y is None:
+                    sides.append((company.name, None, None, None))
+                    continue
+                got = _ratio_value(db, company, num_candidates,
+                                   den_candidates, y)
+                if got is None:
+                    sides.append((company.name, None, None, None))
+                    continue
+                value, num, den = got
+                sides.append((company.name, y, value, _detail(num, den)))
+                for row in (num, den):
+                    s = da._source_for(db, company, row)
+                    if s not in sources:
+                        sources.append(s)
+            if len(sides) != 2 or all(s[2] is None for s in sides):
+                return None
+            lines = [f"### {label} — comparaison", ""]
+            for name, y, value, detail in sides:
+                if value is None:
+                    lines.append(
+                        f"- **{name}** : non calculable (ingrédient "
+                        f"manquant ou échelle inconnue dans la base)."
+                    )
+                else:
+                    lines.append(
+                        f"- **{name} ({y})** : {_fmt_ratio(value, fmt)} "
+                        f"— calcul : {detail}."
+                    )
+            ok = [s for s in sides if s[2] is not None]
+            if len(ok) == 2 and ok[0][1] == ok[1][1]:
+                a, b = ok
+                gap = a[2] - b[2]
+                if fmt == "pct":
+                    gap_txt = f"{da._fmt(round(abs(gap) * 100, 2))} points"
+                else:
+                    gap_txt = f"{da._fmt(round(abs(gap), 2))}×"
+                lines += [
+                    "",
+                    f"Écart ({a[1]}) : {gap_txt} en faveur de "
+                    f"{a[0] if gap >= 0 else b[0]}.",
+                ]
+            lines += [
+                "",
+                "Ratios calculés par le programme à partir des "
+                "chiffres extraits — le modèle n'a rien calculé.",
+            ]
+            return "\n".join(lines), sources
+        finally:
+            db.close()
+    except Exception as exc:  # base éteinte, table absente, etc.
+        print(f"[ratio] comparaison indisponible "
+              f"({type(exc).__name__}: {exc})")
         return None
