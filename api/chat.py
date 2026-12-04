@@ -110,9 +110,32 @@ def corpus() -> list[dict]:
     global _corpus
     if _corpus is None:
         meta_map = _get_scraper_meta()
+        # Secours d'appariement : si le nom du fichier de morceaux
+        # ne correspond à aucune clé des métadonnées (ex. fichier
+        # « cih_2021 » pour la clé « cih_bank_2021 »), on retrouve
+        # la société par son nom normalisé, sans l'année. Sans ce
+        # secours, company_normalized valait le nom du fichier et
+        # la recherche filtrait la société entière hors des
+        # résultats (« Aucun passage pertinent » pour CIH, OCP,
+        # Maroc Telecom — batterie de tests du 3 décembre 2026).
+        by_norm: dict[str, dict] = {}
+        for m in meta_map.values():
+            norm = m.get("company_normalized")
+            if norm and norm not in by_norm:
+                by_norm[norm] = m
         merged: list[dict] = []
         for f in sorted(CHUNKS_DIR.glob("*.json")):
-            m = meta_map.get(f.stem, {})
+            m = meta_map.get(f.stem)
+            if m is None:
+                # Le nom du fichier (« cih_2021 ») est plus court
+                # que le nom normalisé (« cih_bank ») : on cherche
+                # la métadonnée dont le nom correspond souplement.
+                for norm, candidate in by_norm.items():
+                    if _company_matches(f.stem, norm):
+                        m = candidate
+                        break
+                else:
+                    m = {}
             for c in json.loads(f.read_text(encoding="utf-8")):
                 c.setdefault("report", f.stem)
                 c.setdefault("company", m.get("company", ""))
@@ -123,6 +146,29 @@ def corpus() -> list[dict]:
                 merged.append(c)
         _corpus = merged
     return _corpus
+
+
+def _company_matches(chunk_company: str | None, wanted: str | None) -> bool:
+    """Comparaison SOUPLE des noms de sociétés : les morceaux
+    peuvent porter « cih_bank_2021 » (nom du rapport) quand la
+    question résout « cih_bank ». On compare les ensembles de
+    mots (sans l'année) : l'un doit contenir l'autre. « aradei
+    capital » et « cdg capital » ne se confondent pas : aucun des
+    deux ensembles ne contient l'autre."""
+    if not wanted:
+        return True
+    if not chunk_company:
+        return False
+
+    def tokens(value: str) -> set[str]:
+        return {
+            t
+            for t in re.split(r"[_\s\-]+", _fold(value))
+            if t and not (len(t) == 4 and t.isdigit())
+        }
+
+    a, b = tokens(chunk_company), tokens(wanted)
+    return bool(a) and bool(b) and (a <= b or b <= a)
 
 
 def invalidate() -> None:
@@ -307,6 +353,43 @@ def retrieve(
         except Exception:
             pass
 
+    # Échelle de secours (Étape 23) : le filtre strict par société
+    # n'a rien donné — typiquement un écart de nommage entre les
+    # métadonnées de l'index et la société résolue. On réessaie
+    # SANS le filtre société, en ne gardant que les résultats dont
+    # la société correspond souplement, plutôt que de répondre
+    # « aucun passage » pour une société qui existe (CIH, OCP,
+    # Maroc Telecom — batterie de tests du 3 décembre 2026).
+    if not vector_rank and company:
+        loose_where = _build_where(rapport, None, year, sector)
+        for q in queries:
+            try:
+                res = collection.query(
+                    query_texts=[q],
+                    n_results=k,
+                    where=loose_where,
+                    include=["metadatas", "documents", "distances"],
+                )
+                for ident, dist, meta, doc in zip(
+                    res["ids"][0], res["distances"][0],
+                    res["metadatas"][0], res["documents"][0],
+                ):
+                    if not _company_matches(meta.get("company_normalized"), company):
+                        continue
+                    if ident not in vector_rank or dist < vector_rank[ident]:
+                        vector_rank[ident] = dist
+                        vector_docs[ident] = {
+                            "text": doc,
+                            "page": meta.get("page", "?"),
+                            "report": meta.get("report", "?"),
+                            "company": meta.get("company", "?"),
+                            "year": meta.get("year", ""),
+                            "sector": meta.get("sector", ""),
+                            "url": _report_url(meta.get("report", "?")),
+                        }
+            except Exception:
+                pass
+
     keywords = _keywords(question)
     # Normalize year filter for corpus scan
     _year_set: set[str] | None = None
@@ -318,7 +401,7 @@ def retrieve(
         for c in corpus():
             if rapport and c.get("report") != rapport:
                 continue
-            if company and c.get("company_normalized") != company:
+            if company and not _company_matches(c.get("company_normalized"), company):
                 continue
             if _year_set and str(c.get("year", "")) not in _year_set:
                 continue
