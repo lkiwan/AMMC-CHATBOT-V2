@@ -134,7 +134,12 @@ def _company_scores(tokens: list[str], folded: str, companies: list[dict]) -> li
         for t in tokens:
             if t in words:
                 score += 100 if word_freq.get(t, 0) == 1 else 25
-            elif len(t) >= 2 and any(w.startswith(t) for w in words):
+            elif len(t) >= 3 and any(w.startswith(t) for w in words):
+                # Préfixe : 3 lettres minimum. À 2 lettres, les
+                # mots-outils français (« de », « le ») devenaient
+                # des débuts de noms — « de » → Delattre, « le » →
+                # Levivier — et DLM battait COSUMAR sur la frappe
+                # « cos » (Étape 38, vu en direct le 4 décembre).
                 score += 60  # début de mot : « attij », « cih »…
             elif len(t) >= 4 and difflib.get_close_matches(t, words, n=1, cutoff=0.8):
                 score += 40  # faute de frappe proche
@@ -395,6 +400,22 @@ def suggest_questions(
             add(metric_q(primary, metric[1]))
         if statement:
             add(statement_q(primary, statement))
+        if metric and not out:
+            # Étape 38 : l'indicateur tapé n'existe pas pour
+            # cette société — proposer un indicateur DISPONIBLE
+            # de la même société, sinon sa présentation (toujours
+            # répondable par le texte). Avant, la liste restait
+            # vide : les suggestions « ne marchaient que pour
+            # certaines entreprises ».
+            for norm2, phrase2, _w2 in _METRICS:
+                if norm2 == metric[0]:
+                    continue
+                q2 = metric_q(primary, phrase2)
+                if q2:
+                    add(q2)
+                    break
+            if not out:
+                add(presentation_q(primary))
         if not (presentation or metric or statement):
             # Société seule : les questions les plus utiles, selon
             # le secteur (une banque : le PNB d'abord).
@@ -415,10 +436,12 @@ def suggest_questions(
     elif metric:
         # Indicateur sans société : tirage au hasard parmi les
         # sociétés indexées — la liste varie au lieu de retomber
-        # toujours sur les mêmes noms. On tire large : avec le
-        # filtre « répondable », certaines sociétés n'ont pas
-        # l'indicateur et sont sautées.
-        pool = rng.sample(companies, min(6, len(companies)))
+        # toujours sur les mêmes noms. Étape 38 : on parcourt
+        # TOUTES les sociétés (dans un ordre mélangé) jusqu'à 3
+        # questions répondables — avec un petit échantillon, une
+        # société porteuse de l'indicateur pouvait ne jamais
+        # être tirée et la liste restait vide.
+        pool = rng.sample(companies, len(companies))
         main_company = pool[0] if pool else None
         added = 0
         for company in pool:
@@ -429,7 +452,7 @@ def suggest_questions(
                 if added >= 3:
                     break
     elif statement:
-        pool = rng.sample(companies, min(6, len(companies)))
+        pool = rng.sample(companies, len(companies))
         main_company = pool[0] if pool else None
         added = 0
         for company in pool:

@@ -207,3 +207,64 @@ class TestEtape34YearCompletion:
         assert out
         assert "en 202 de" not in out[0]
         assert "COSUMAR en 2021" in out[0]
+
+
+class TestEtape38AllCompanies:
+    """Étape 38 — les suggestions doivent marcher pour TOUTES
+    les sociétés (demande d'Omar, 4 décembre 2026)."""
+
+    COMPANIES = [
+        {"company": "COSUMAR", "company_normalized": "cosumar",
+         "sector": "Agro", "years": ["2025", "2021"]},
+        {"company": "DLM (Delattre Levivier Maroc)",
+         "company_normalized": "dlm", "sector": "Industrie",
+         "years": ["2020"]},
+        {"company": "CENTRALE DANONE",
+         "company_normalized": "centrale_danone", "sector": "Agro",
+         "years": ["2025", "2021"]},
+    ]
+
+    def test_cos_is_cosumar_not_dlm(self):
+        # « de » et « le » ne doivent plus marquer de points pour
+        # Delattre Levivier : « cos » désigne COSUMAR.
+        avail = {("dlm", "net_income", "2020"),
+                 ("cosumar", "net_income", "2021")}
+        out = suggest_questions(
+            "quel est le resultat net de cos", self.COMPANIES,
+            available_metrics=avail)
+        assert out and all("DLM" not in q for q in out)
+        assert any("COSUMAR" in q for q in out)
+
+    def test_unavailable_metric_falls_back_to_available(self):
+        # Centrale Danone n'a que le CA en base : taper
+        # « résultat net » doit proposer le CA de Centrale,
+        # pas une liste vide.
+        avail = {("centrale_danone", "revenue", "2021")}
+        out = suggest_questions(
+            "resultat net centrale", self.COMPANIES,
+            available_metrics=avail)
+        assert out
+        assert any("CENTRALE DANONE" in q for q in out)
+
+    def test_no_metric_at_all_falls_back_to_presentation(self):
+        out = suggest_questions(
+            "resultat net danone", self.COMPANIES,
+            available_metrics=set())
+        assert out
+        assert any("Présente-moi CENTRALE DANONE" in q for q in out)
+
+    def test_metric_search_covers_all_companies(self):
+        # L'indicateur n'existe que pour la dernière société de
+        # la liste : la recherche ne doit pas s'arrêter à un
+        # échantillon de 6.
+        import random
+        companies = [
+            {"company": f"SOCIETE {i}", "company_normalized": f"societe_{i}",
+             "sector": "X", "years": ["2021"]}
+            for i in range(10)
+        ]
+        avail = {("societe_9", "net_income", "2021")}
+        out = suggest_questions(
+            "quel est le resultat net", companies,
+            rng=random.Random(42), available_metrics=avail)
+        assert any("SOCIETE 9" in q for q in out)
