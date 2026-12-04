@@ -53,6 +53,22 @@ from config import (CHROMA_DIR, CHUNKS_DIR, GLOBAL_COLLECTION, HISTORY_LIMIT,
 
 from api.statement_tables import statement_answer
 from api.direct_answers import comparison_answer, metric_answer
+from api.conversation import conversation_answer
+
+
+def _conversation_reply(question: str) -> str | None:
+    """Étape 20 : les messages qui ne sont pas des questions sur
+    les rapports (salutation, aide, garde-fous) sont répondus
+    localement — le périmètre (nombre de sociétés, dernière
+    année) vient des métadonnées réelles du corpus."""
+    meta = _get_scraper_meta()
+    companies = {m.get("company_normalized") for m in meta.values()}
+    years = [str(m.get("year")) for m in meta.values() if m.get("year")]
+    return conversation_answer(
+        question,
+        companies_count=len([c for c in companies if c]),
+        max_year=max(years) if years else "2025",
+    )
 
 _YEAR_RE = re.compile(r"\b(20\d{2}|19\d{2})\b")
 _META_STOP = {"du", "de", "la", "le", "les", "des", "au", "aux", "sa", "spa", "sca",
@@ -508,6 +524,13 @@ def answer_stream(
     year: str | None = None,
     sector: str | None = None,
 ):
+    # Couche conversation (Étape 20) d'abord : salutations, aide
+    # et garde-fous sont répondus localement, sans recherche.
+    conv = _conversation_reply(question)
+    if conv is not None:
+        yield (conv, [])
+        return
+
     # Mode tableau d'abord : un état complet demandé nommément est
     # servi depuis PostgreSQL, sans le modèle (voir le point 5).
     table = statement_answer(
@@ -570,6 +593,14 @@ def answer_stream_tokens(
     Les sources sont None pendant le flux, et arrivent avec
     l'événement final — c'est elle qui fait l'effet « écrit en
     direct » sur le site."""
+    # Couche conversation (Étape 20) d'abord, comme dans
+    # answer_stream : réponse locale, aucune source.
+    conv = _conversation_reply(question)
+    if conv is not None:
+        yield (conv, None)
+        yield ("", [])
+        return
+
     # Mode tableau d'abord, comme dans answer_stream : le tableau
     # part en un seul morceau, puis les sources ferment le flux.
     table = statement_answer(
