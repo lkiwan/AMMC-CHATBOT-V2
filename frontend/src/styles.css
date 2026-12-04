@@ -1040,6 +1040,23 @@ input, textarea { font-family: var(--sans); }
   font-size: 11px; color: var(--muted);
   margin: 0; padding: 8px 14px 2px;
 }
+.suggest-head {
+  display: flex; align-items: flex-start;
+  justify-content: space-between;
+}
+.suggest-close {
+  flex-shrink: 0;
+  width: 20px; height: 20px; margin: 6px 8px 0 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10px; line-height: 1;
+  color: var(--muted); background: none;
+  border: 1px solid var(--line); border-radius: 50%;
+  cursor: pointer; padding: 0;
+}
+.suggest-close:hover {
+  color: var(--accent); border-color: var(--accent);
+  background: var(--accent-soft);
+}
 .suggest-item {
   display: block; width: 100%; text-align: left;
   font: 500 13px var(--sans); color: var(--ink-2);

@@ -149,6 +149,10 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
   const [sug, setSug] = useState([]);
   const [sugIdx, setSugIdx] = useState(-1);
   const sugTimer = useRef(null);
+  // Le texte pour lequel l'utilisateur a fermé la liste des
+  // suggestions avec le petit ✕ : elle ne se rouvre pas tant
+  // que le texte ne change pas.
+  const sugDismissed = useRef("");
   const [demoMsgsUsed, setDemoMsgsUsed] = useState(getDemoMsgsUsed);
 
   // Server-side account quota (5 free messages/day, resets at midnight)
@@ -283,6 +287,11 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
           .filter(
             (q) => q && contentTokens.every((t) => foldFr(q).includes(t))
           );
+      }
+      if (needle === sugDismissed.current) {
+        setSug([]);
+        setSugIdx(-1);
+        return;
       }
       setSug([...new Set([...serverList, ...hist])].slice(0, 8));
       setSugIdx(-1);
@@ -738,7 +747,22 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
         <>
           {sug.length > 0 && (
             <div className="suggest-box">
-              <p className="suggest-title">Questions suggérées — cliquez pour déposer dans la case</p>
+              <div className="suggest-head">
+                <p className="suggest-title">Questions suggérées — cliquez pour déposer dans la case</p>
+                <button
+                  className="suggest-close"
+                  aria-label="Fermer les suggestions"
+                  title="Fermer"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    sugDismissed.current = input.trim().toLowerCase();
+                    setSug([]);
+                    setSugIdx(-1);
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
               {sug.map((q, i) => (
                 <button
                   key={q}
