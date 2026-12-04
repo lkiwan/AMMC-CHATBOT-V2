@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-for _name in ("chromadb", "openai"):
+for _name in ("chromadb", "openai", "pytesseract"):
     if _name not in sys.modules:
         _stub = _types.ModuleType(_name)
         _stub.__getattr__ = lambda _attr: object

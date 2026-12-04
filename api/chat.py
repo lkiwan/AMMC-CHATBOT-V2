@@ -53,6 +53,7 @@ from config import (CHROMA_DIR, CHUNKS_DIR, GLOBAL_COLLECTION, HISTORY_LIMIT,
 
 from api.statement_tables import statement_answer
 from api.direct_answers import comparison_answer, metric_answer
+from api.ratios import ratio_answer
 from api.conversation import conversation_answer
 
 
@@ -650,7 +651,12 @@ def answer_stream(
     # Réponses directes (Étape 22) : une comparaison de deux
     # sociétés, ou un chiffre simple, lus dans la base structurée
     # — exacts, avec leur page, sans passer par le modèle.
-    direct = comparison_answer(question, _resolve_year(question, year)) or metric_answer(
+    # Étape 26 d'abord : un ratio (marge nette, ROE…) est CALCULÉ
+    # par le programme à partir de deux chiffres de la base —
+    # jamais par le modèle.
+    direct = ratio_answer(
+        question, _resolve_company(question, company), _resolve_year(question, year)
+    ) or comparison_answer(question, _resolve_year(question, year)) or metric_answer(
         question, _resolve_company(question, company), _resolve_year(question, year)
     )
     if direct is not None:
@@ -722,7 +728,10 @@ def answer_stream_tokens(
         return
 
     # Réponses directes (Étape 22), comme dans answer_stream.
-    direct = comparison_answer(question, _resolve_year(question, year)) or metric_answer(
+    # Étape 26 : les ratios d'abord, comme dans answer_stream.
+    direct = ratio_answer(
+        question, _resolve_company(question, company), _resolve_year(question, year)
+    ) or comparison_answer(question, _resolve_year(question, year)) or metric_answer(
         question, _resolve_company(question, company), _resolve_year(question, year)
     )
     if direct is not None:
