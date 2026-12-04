@@ -516,6 +516,70 @@ def _sources(hits: list[dict]) -> list[dict]:
     return sorted(by_page.values(), key=lambda s: s["label"])
 
 
+def _verified_hits(collection, question, rapport, company, year, sector):
+    """Étape 27 — vérification avant refus (demande d'Omar, 4
+    décembre 2026) : avant de répondre « pas trouvé », on
+    revérifie si la question peut être répondue. Premier essai
+    avec les filtres résolus ; si rien ET qu'aucune société n'est
+    résolue (question thématique), second essai sans aucun
+    filtre. Si une société est résolue, l'échelle de secours de
+    l'Étape 23 a déjà tout essayé dans retrieve()."""
+    hits = retrieve(
+        collection, question, rapport=rapport, company=company,
+        year=year, sector=sector,
+    )
+    if not hits and not company:
+        hits = retrieve(collection, question)
+    return hits
+
+
+def _no_hit_guidance(company: str | None) -> str:
+    """Le refus honnête et utile, à la place de la phrase sèche
+    « L'information demandée n'est pas présente » : ce qui EXISTE
+    réellement pour la société (années du corpus) et un exemple
+    de question à laquelle la plateforme sait répondre."""
+    meta = _get_scraper_meta()
+    if company:
+        rows = [
+            m for m in meta.values()
+            if m.get("company_normalized") == company
+        ]
+        if rows:
+            name = rows[0].get("company") or company
+            years = sorted(
+                {str(m.get("year")) for m in rows if m.get("year")}
+            )
+            if years:
+                span = (
+                    years[0] if len(years) == 1
+                    else f"{years[0]} à {years[-1]}"
+                )
+                return (
+                    f"Je n'ai rien trouvé pour cette question dans "
+                    f"les rapports de {name}. Les rapports "
+                    f"disponibles pour {name} couvrent {span}. "
+                    f"Essayez par exemple : « Quel est le chiffre "
+                    f"d'affaires de {name} en {years[-1]} ? » ou "
+                    "demandez un tableau complet : bilan, compte de "
+                    "produits et charges, ou flux de trésorerie."
+                )
+    companies = {
+        m.get("company_normalized")
+        for m in meta.values() if m.get("company_normalized")
+    }
+    years = sorted({str(m.get("year")) for m in meta.values() if m.get("year")})
+    span = (
+        f"{years[0]} à {years[-1]}" if len(years) > 1
+        else (years[0] if years else "")
+    )
+    return (
+        "Je n'ai rien trouvé pour cette question dans les rapports "
+        f"disponibles ({len(companies)} sociétés, {span}). "
+        "Précisez une société, un indicateur et une année — par "
+        "exemple : « Quel est le résultat net de COSUMAR en 2021 ? »"
+    )
+
+
 def answer_stream(
     question: str,
     history: list[dict],
@@ -557,9 +621,9 @@ def answer_stream(
 
     effective_year = _resolve_year(question, year)
     effective_company = _resolve_company(question, company)
-    hits = retrieve(collection, question, rapport=rapport, company=effective_company, year=effective_year, sector=sector)
+    hits = _verified_hits(collection, question, rapport, effective_company, effective_year, sector)
     if not hits:
-        yield ("Aucun passage pertinent trouve dans les rapports.", [])
+        yield (_no_hit_guidance(effective_company), [])
         return
 
     sources = _sources(hits)
@@ -629,9 +693,9 @@ def answer_stream_tokens(
 
     effective_year = _resolve_year(question, year)
     effective_company = _resolve_company(question, company)
-    hits = retrieve(collection, question, rapport=rapport, company=effective_company, year=effective_year, sector=sector)
+    hits = _verified_hits(collection, question, rapport, effective_company, effective_year, sector)
     if not hits:
-        yield ("Aucun passage pertinent trouvé dans les rapports.", [])
+        yield (_no_hit_guidance(effective_company), [])
         return
 
     sources = _sources(hits)
