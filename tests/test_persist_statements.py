@@ -125,3 +125,71 @@ class TestLongTextGuard:
         assert len(row.raw_value) == 200
         assert len(row.unit) == 50
         assert float(row.value) == 123.0
+
+
+def _metric_result(value, unit, confidence, year=2021):
+    metric = ExtractedMetric(
+        metric_name="Résultat net",
+        normalized_name="net_income",
+        metric_category="profitability",
+        statement_type="income_statement",
+        year=year,
+        raw_value=str(value),
+        value=value,
+        unit=unit,
+        confidence=confidence,
+    )
+    return ExtractionResult(
+        pdf_path="x.pdf", file_hash="h", page_count=10,
+        ocr_required=False, ocr_reason="",
+        extraction_status="completed", metrics=[metric],
+        statements={}, extraction_quality=0.9,
+    )
+
+
+class TestEtape30Replace:
+    """Étape 30 : le mode replace (--force) efface l'ancienne
+    extraction du rapport ; une ligne « % » stockée est toujours
+    remplaçable. Cas réel : CIH, faux résultat net à confiance
+    1,00 que la ligne juste (0,85) ne pouvait pas déloger."""
+
+    def test_percent_row_replaced_despite_confidence(self, session):
+        db, report = session
+        persist_result(db, report, _metric_result(622.007, "%", 1.0))
+        db.commit()
+        persist_result(db, report, _metric_result(622007.0, None, 0.85))
+        db.commit()
+        row = db.query(FinancialMetric).one()
+        assert float(row.value) == 622007.0
+        assert row.unit is None
+
+    def test_replace_deletes_absent_rows(self, session):
+        db, report = session
+        persist_result(db, report, _metric_result(14070000.0, "%", 1.0, year=2024))
+        db.commit()
+        assert db.query(FinancialMetric).count() == 1
+        # Nouvelle extraction sans cette ligne, en mode replace :
+        # la ligne fantôme doit disparaître.
+        empty = ExtractionResult(
+            pdf_path="x.pdf", file_hash="h", page_count=10,
+            ocr_required=False, ocr_reason="",
+            extraction_status="completed", metrics=[],
+            statements={}, extraction_quality=0.9,
+        )
+        persist_result(db, report, empty, replace=True)
+        db.commit()
+        assert db.query(FinancialMetric).count() == 0
+
+    def test_no_replace_keeps_absent_rows(self, session):
+        db, report = session
+        persist_result(db, report, _metric_result(840.7, "MMAD", 0.95))
+        db.commit()
+        empty = ExtractionResult(
+            pdf_path="x.pdf", file_hash="h", page_count=10,
+            ocr_required=False, ocr_reason="",
+            extraction_status="completed", metrics=[],
+            statements={}, extraction_quality=0.9,
+        )
+        persist_result(db, report, empty)  # sans replace : fusion prudente
+        db.commit()
+        assert db.query(FinancialMetric).count() == 1

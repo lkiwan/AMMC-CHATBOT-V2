@@ -57,8 +57,13 @@ def _merge_statement(existing, fields: dict, stmt) -> None:
     existing.confidence = stmt.confidence
 
 
-def persist_result(db, report: Report, result: ExtractionResult) -> None:
-    """Write extracted data to PostgreSQL (metrics + statements)."""
+def persist_result(db, report: Report, result: ExtractionResult,
+                   replace: bool = False) -> None:
+    """Write extracted data to PostgreSQL (metrics + statements).
+
+    replace=True (--force) : l'ancienne extraction du rapport est
+    d'abord effacée, puis la nouvelle est écrite — voir Étape 30
+    plus bas."""
 
     # Update report status
     report.extraction_status  = result.extraction_status
@@ -91,6 +96,22 @@ def persist_result(db, report: Report, result: ExtractionResult) -> None:
     def _safe(v):
         return None if (v is not None and abs(v) >= 1e15) else v
 
+    # Étape 30 (2026-12-04) : en mode replace, on efface d'abord
+    # TOUT ce que l'ancienne extraction de CE rapport avait écrit
+    # (indicateurs + les 3 états). Sans cela, deux pièges
+    # gardaient les erreurs pour toujours : (1) une ligne n'était
+    # remplacée que par une ligne PLUS confiante — les fausses
+    # lignes « % » à confiance 1,00 de l'Étape 29 battaient les
+    # lignes justes à 0,85 ; (2) une ligne absente de la nouvelle
+    # extraction (le faux « résultat net » ESG de CIH) n'était
+    # jamais supprimée. Le mode normal (sans --force) garde
+    # l'ancien comportement de fusion prudente.
+    if replace:
+        db.query(FinancialMetric).filter_by(report_id=report.id).delete()
+        for _model in (IncomeStatement, BalanceSheet, CashFlow):
+            db.query(_model).filter_by(report_id=report.id).delete()
+        db.flush()
+
     # ── Financial metrics ─────────────────────────────────────────────────────
     for m in result.metrics:
         if m.value is not None and abs(m.value) >= 1e15:
@@ -110,7 +131,11 @@ def persist_result(db, report: Report, result: ExtractionResult) -> None:
             .first()
         )
         if existing:
-            if m.confidence > existing.confidence:
+            # Étape 30 : une ligne stockée avec l'unité « % » est
+            # toujours fausse pour un montant (Étape 29) — elle
+            # est remplacée quelle que soit sa confiance, même
+            # hors mode replace.
+            if m.confidence > existing.confidence or (existing.unit or "") == "%":
                 existing.raw_value         = _trunc(m.raw_value, 200)
                 existing.value             = m.value
                 existing.unit              = _trunc(m.unit, 50)
@@ -305,7 +330,7 @@ def run_extraction(
 
             with get_db() as db:
                 r = db.query(Report).get(report_id)
-                persist_result(db, r, result)
+                persist_result(db, r, result, replace=force)
 
             if result.extraction_status == "ocr_required":
                 n_ocr += 1
