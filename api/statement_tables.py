@@ -281,6 +281,58 @@ def _pdf_url(stem: str) -> str:
     return load_scraper_meta().get(stem, {}).get("document_url", "")
 
 
+def _coherence_warnings(statement) -> list[str]:
+    """Étape 25 — garde-fou d'affichage du bilan.
+
+    Le contrôle d'équilibre stocké compare l'actif au passif du
+    document source ; il peut être « vrai » alors que les lignes
+    AFFICHÉES sont incohérentes entre elles (batterie du
+    3 décembre 2026 : COSUMAR 2021 affichait un total du passif de
+    6 736 face à un actif de 12 155, un actif non courant de 0,8
+    et une trésorerie de −1 527,7, sans aucun avertissement). On
+    revérifie donc les chiffres tels qu'ils seront montrés, et on
+    prévient au lieu de servir un tableau faux en silence.
+    """
+    def num(name):
+        value = getattr(statement, name, None)
+        return float(value) if value is not None else None
+
+    warnings: list[str] = []
+    total = num("total_assets")
+    non_current = num("non_current_assets")
+    current = num("current_assets")
+    cash = num("cash")
+    equity = num("equity")
+    liabilities = num("total_liabilities")
+
+    if (
+        total and equity is not None and liabilities is not None
+        and statement.balance_check_passed is not False
+        and abs(total - (equity + liabilities)) > 0.05 * abs(total)
+    ):
+        warnings.append(
+            "⚠ Le total de l'actif affiché ne correspond pas aux "
+            "capitaux propres + total du passif : une ligne de cet "
+            "état est incomplète ou mal lue — vérifiez dans le PDF."
+        )
+    if (
+        total and non_current is not None and current is not None
+        and abs((non_current + current) - total) > 0.05 * abs(total)
+    ):
+        warnings.append(
+            "⚠ L'actif non courant + l'actif courant ne donnent pas "
+            "le total de l'actif affiché : une ligne de cet état est "
+            "incomplète ou mal lue — vérifiez dans le PDF."
+        )
+    if cash is not None and cash < 0:
+        warnings.append(
+            "⚠ La trésorerie affichée est négative : il s'agit "
+            "probablement de la trésorerie-passif (découverts) lue à "
+            "la place de la trésorerie de l'actif."
+        )
+    return warnings
+
+
 def _render(spec: dict, company: Company, report: Report, statement,
             rows: list[tuple[str, object]], db) -> tuple[str, list[dict]]:
     unit = _UNIT_LABELS.get(statement.unit or "MAD", statement.unit or "MAD")
@@ -297,6 +349,9 @@ def _render(spec: dict, company: Company, report: Report, statement,
             "⚠ Le contrôle d'équilibre (actif = passif) n'a pas été "
             "validé pour cet état : chiffres à vérifier dans le PDF.",
         ]
+    if spec["kind"] == "bilan":
+        for warning in _coherence_warnings(statement):
+            lines += ["", warning]
 
     page = statement.source_page
     if not page:
