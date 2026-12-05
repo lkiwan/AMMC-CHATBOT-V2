@@ -40,14 +40,14 @@ from typing import Optional
 import pdfplumber
 
 from .confidence import calculate_confidence
-from .normalizer import detect_unit, parse_value_with_unit
+from .normalizer import detect_unit, parse_number, parse_value_with_unit
 from .ocr_detector import needs_ocr
 from .table_analyzer import MetricCell, analyze_table
 from .validator import (
     validate_balance_sheet, validate_income_statement,
     validate_year,
 )
-from .vocabulary import _fold, normalize_metric_name
+from .vocabulary import _fold, classify_metric, normalize_metric_name
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +127,8 @@ _STATEMENT_PAGE_MARKERS = (
     "bilan social",
     "etat de synthese",
     "etats de synthese",
+    "etat de la situation financiere",
+    "situation financiere",
 )
 
 
@@ -166,6 +168,84 @@ def _is_spread_page(page) -> bool:
     if w < 1000 or h <= 0:
         return False
     return 1.35 < (w / h) < 1.48
+
+
+def _page_views(page) -> list:
+    """Étape 50 : les vues à lire pour une page. Une page
+    normale = elle-même. Une DOUBLE PAGE (Étape 48) = ses
+    deux moitiés, découpées au couloir vide entre les deux
+    pages (le plus large ruban sans mots dans le tiers
+    central ; à défaut, la moitié exacte). Chaque moitié
+    redevient une page A4 normale et passe par la lecture
+    habituelle — c'est ainsi que les états de Managem,
+    imprimés en doubles pages, redeviennent lisibles sans
+    mélanger leurs colonnes. Le numéro de page cité reste
+    celui de la feuille. Si la découpe échoue, la feuille
+    entière est rendue (la garde de l'Étape 48 s'y
+    applique toujours)."""
+    if not _is_spread_page(page):
+        return [page]
+    try:
+        width = float(page.width)
+        height = float(page.height)
+        words = page.extract_words() or []
+        bands = {}
+        for w in words:
+            try:
+                bands[int(float(w["x0"]) // 20) * 20] = True
+            except (KeyError, TypeError, ValueError):
+                continue
+        best = None  # (largeur du couloir, centre)
+        run_start = None
+        for b in range(0, int(width), 20):
+            if b not in bands:
+                if run_start is None:
+                    run_start = b
+            else:
+                if run_start is not None:
+                    center = (run_start + b) / 2
+                    if width / 3 <= center <= 2 * width / 3:
+                        span = b - run_start
+                        if best is None or span > best[0]:
+                            best = (span, center)
+                    run_start = None
+        cut = best[1] if best else width / 2
+        return [page.crop((0, 0, cut, height)),
+                page.crop((cut, 0, width, height))]
+    except Exception:
+        return [page]
+
+
+_LINE_NUM_RE = re.compile(
+    r"\(?-?\d{1,3}(?:[ .]\d{3})+(?:,\d+)?\)?"
+    r"|\(?-?\d+,\d+\)?"
+    r"|\(?-?\d+\)?"
+)
+_LINE_DATE_RE = re.compile(
+    r"(\d{1,2})[-.\s](?:\d{1,2}|[a-zûé]{3,9}\.?)[-.\s](\d{2}|\d{4})\b"
+)
+_LINE_YEAR_RE = re.compile(r"\b(20\d{2})\b")
+
+
+def _line_header_years(lines):
+    """Étape 50 : les années-colonnes d'un état lu en lignes,
+    depuis son en-tête. Rend ([année N, année N-1], n° de la
+    ligne d'en-tête) ou (None, -1). Une seule année trouvée
+    donne [année, année - 1] : les états impriment presque
+    toujours l'année et sa précédente côte à côte."""
+    for idx, line in enumerate(lines[:12]):
+        years = []
+        for m in _LINE_DATE_RE.finditer(line or ""):
+            yy = int(m.group(2))
+            years.append(yy if yy > 100 else 2000 + yy)
+        if len(years) < 2:
+            years = [int(y) for y in _LINE_YEAR_RE.findall(line or "")]
+        years = [y for y in years if 1980 <= y <= 2030]
+        if len(years) >= 2:
+            return years[:2], idx
+        if len(years) == 1:
+            return [years[0], years[0] - 1], idx
+    return None, -1
 
 
 class FinancialExtractor:
@@ -224,8 +304,10 @@ class FinancialExtractor:
 
                 for page_idx, page in enumerate(pdf.pages, start=1):
                     try:
-                        page_metrics = self._process_page(page, page_idx)
-                        metrics.extend(page_metrics)
+                        for view in _page_views(page):
+                            page_metrics = self._process_page(
+                                view, page_idx)
+                            metrics.extend(page_metrics)
                     except Exception as exc:
                         msg = f"Page {page_idx}: {type(exc).__name__}: {exc}"
                         logger.debug(msg)
@@ -334,21 +416,35 @@ class FinancialExtractor:
             # pages à zéro — jamais elle ne remplace une lecture
             # qui marche — et ses lignes passent les mêmes gardes
             # (vocabulaire, confiance, valeurs monstres).
-            try:
-                text_tables = page.extract_tables(table_settings={
-                    "vertical_strategy": "text",
-                    "horizontal_strategy": "text",
-                })
-            except Exception:
-                text_tables = None
-            if text_tables:
-                fallback = self._metrics_from_tables(
-                    text_tables, page_idx, page_text, context_unit,
-                    "text_pattern")
-                # Garde-fou densité : un vrai état donne une
-                # famille de chiffres, pas un nombre isolé.
-                if len(fallback) >= 3:
-                    results = fallback
+            # Étape 50 : la lecture des LIGNES de texte passe
+            # AVANT les tableaux-texte. Le texte de la page est
+            # mot pour mot celui du rapport (« Chiffre
+            # d'affaires 5 7 507,6 9 645,2 »), sans géométrie
+            # de colonnes à deviner ; la stratégie texte, elle,
+            # peut décaler une colonne d'années (cas réel :
+            # bilan Managem — le résultat net « 2023 » servi
+            # était la valeur 2022). Les tableaux-texte restent
+            # le repli si les lignes ne donnent pas une famille.
+            line_results = self._metrics_from_lines(
+                page_text, page_idx, context_unit)
+            if len(line_results) >= 3:
+                results = line_results
+            if not results:
+                try:
+                    text_tables = page.extract_tables(table_settings={
+                        "vertical_strategy": "text",
+                        "horizontal_strategy": "text",
+                    })
+                except Exception:
+                    text_tables = None
+                if text_tables:
+                    fallback = self._metrics_from_tables(
+                        text_tables, page_idx, page_text, context_unit,
+                        "text_pattern")
+                    # Garde-fou densité : un vrai état donne une
+                    # famille de chiffres, pas un nombre isolé.
+                    if len(fallback) >= 3:
+                        results = fallback
         return results
 
     def _metrics_from_tables(self, tables, page_idx, page_text,
@@ -408,14 +504,97 @@ class FinancialExtractor:
 
         return results
 
+    def _metrics_from_lines(self, page_text, page_idx,
+                            context_unit):
+        """Étape 50 — lire un état directement dans ses lignes
+        de texte : « Libellé [note] valeur N valeur N-1 ».
+        Les années viennent de l'en-tête de la page (dates
+        « 31-déc.-23 » ou années nues ; une seule année lue =
+        l'année et sa précédente, la présentation habituelle).
+        Chaque ligne doit SE TERMINER par ses nombres ; le
+        petit entier seul juste avant eux est le numéro de
+        note, pas une valeur. Même vocabulaire, même note de
+        confiance (sans le point « vient d'un tableau »), même
+        seuil, même garde densité que les autres lectures."""
+        results: list[ExtractedMetric] = []
+        lines = (page_text or "").split("\n")
+        years, header_idx = _line_header_years(lines)
+        if years is None:
+            return results
+        for line in lines[header_idx + 1:]:
+            stripped = line.strip().lstrip("•·- ").strip()
+            if len(stripped) < 8:
+                continue
+            matches = list(_LINE_NUM_RE.finditer(stripped))
+            if not matches or matches[-1].end() < len(stripped):
+                continue
+            tail = [matches[-1]]
+            for m in reversed(matches[:-1]):
+                gap = stripped[m.end():tail[0].start()]
+                if gap.strip() or len(gap) > 3:
+                    break
+                tail.insert(0, m)
+            # Le numéro de note : un petit entier seul, sans
+            # virgule ni parenthèses, juste avant les valeurs.
+            # Le libellé se coupe AVANT lui.
+            label_end = tail[0].start()
+            if len(tail) == len(years) + 1 and \
+                    re.fullmatch(r"\d{1,2}", tail[0].group()) and \
+                    int(tail[0].group()) <= 99:
+                tail = tail[1:]
+            if not 1 <= len(tail) <= len(years):
+                continue
+            label = stripped[:label_end].strip(" :")
+            if not 3 <= len(label) <= 70:
+                continue
+            normalized = normalize_metric_name(label)
+            if normalized is None:
+                continue
+            category, statement = classify_metric(normalized)
+            for match, yr in zip(tail, years):
+                value = parse_number(match.group())
+                if value is None:
+                    continue
+                conf = calculate_confidence(
+                    metric_name=normalized, year=yr, value=value,
+                    unit=context_unit, from_table=False)
+                if conf < self.confidence_threshold:
+                    continue
+                results.append(ExtractedMetric(
+                    metric_name=label,
+                    normalized_name=normalized,
+                    metric_category=category,
+                    statement_type=statement,
+                    year=yr,
+                    raw_value=match.group(),
+                    value=value,
+                    unit=context_unit,
+                    currency="MAD",
+                    source_page=page_idx,
+                    source_text=page_text[:200].replace("\n", " "),
+                    confidence=conf,
+                    extraction_method="text_pattern",
+                ))
+        return results
+
     def _deduplicate(self, metrics: list[ExtractedMetric]) -> list[ExtractedMetric]:
         """Dédoublonne : pour un même (indicateur, année, état),
         seule la lecture avec la meilleure note survit."""
         best: dict[tuple[str, int, str], ExtractedMetric] = {}
+        money = ("MAD", "KMAD", "MMAD", "BMMAD")
         for m in metrics:
             key = (m.normalized_name, m.year, m.statement_type)
             existing = best.get(key)
             if existing is None or m.confidence > existing.confidence:
+                best[key] = m
+            elif (m.confidence == existing.confidence
+                    and existing.unit not in money
+                    and m.unit in money):
+                # Étape 50 : à note égale, une lecture dont
+                # l'échelle est CONNUE bat une lecture sans
+                # unité (cas réel : le vrai CA de Managem en
+                # millions contre un montant d'annexe sans
+                # unité, tous deux notés 0,85).
                 best[key] = m
         return list(best.values())
 
