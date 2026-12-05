@@ -128,12 +128,28 @@ class TestMetricAnswer:
             da.metric_answer("Présente-moi COSUMAR", "cosumar", None) is None
         )
 
-    def test_missing_year_returns_none(self, fake_db):
+    def test_missing_year_serves_nearest_with_note(self, fake_db):
+        # Étape 44 : l'année demandée manque -> l'année la plus
+        # proche, annoncée comme telle (jamais en silence).
+        out = da.metric_answer(
+            "Quel est le chiffre d'affaires de COSUMAR en 2019 ?",
+            "cosumar",
+            2019,
+        )
+        assert out is not None
+        text, _src = out
+        assert "Pas de donnée structurée" in text
+        assert "2019" in text
+        assert "(2020)" in text  # l'année servie : 2020, la plus proche
+        assert "8 500" in text
+
+    def test_no_data_at_all_returns_none(self, fake_db):
+        # Aucune ligne pour cet indicateur : on s'abstient.
         assert (
             da.metric_answer(
-                "Quel est le chiffre d'affaires de COSUMAR en 2019 ?",
+                "Quel est le résultat net de COSUMAR en 2021 ?",
                 "cosumar",
-                2019,
+                2021,
             )
             is None
         )

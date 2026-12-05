@@ -374,7 +374,23 @@ def _build(
         if wanted is not None:
             row = best.get(wanted)
             if row is None:
-                return None
+                # Étape 44 : l'année demandée manque en base
+                # structurée — plutôt qu'un refus sec, on sert
+                # l'année la plus proche EN LE DISANT (à égalité,
+                # l'année passée). Vu en vrai : « Et pour CIH ? »
+                # (résultat net hérité, 2022) restait sans réponse
+                # alors que 2021 existe.
+                if not best:
+                    return None
+                nearest = min(best, key=lambda y: (abs(y - wanted), y))
+                row = best[nearest]
+                source = _source_for(db, company, row)
+                note = (
+                    f"⚠ Pas de donnée structurée pour {company.name} "
+                    f"en {wanted} — voici l'année la plus proche "
+                    f"disponible :\n\n"
+                )
+                return note + _render_single(company, row, source), [source]
             source = _source_for(db, company, row)
             return _render_single(company, row, source), [source]
         if not best:
