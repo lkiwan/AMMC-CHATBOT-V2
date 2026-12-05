@@ -144,6 +144,30 @@ def _is_statement_page(page_text: str) -> bool:
     return "bilan" in _fold(page_text[:300])
 
 
+def _is_spread_page(page) -> bool:
+    """Étape 48 : la page est-elle une DOUBLE PAGE (deux pages
+    A4 côte à côte dans une seule page PDF, format A3
+    paysage) ? Sur ces pages, la lecture par alignement
+    mélange les colonnes des deux pages : cas réel MANAGEM
+    2023 — le « chiffre d'affaires » servi (312,3) était en
+    fait la valeur 2022 des « Participations dans les
+    entreprises associées » du bilan d'en face, le vrai CA
+    (7 507,6) étant sur la même feuille. Le repli texte est
+    donc interdit sur ces pages (la lecture par halves —
+    découper la feuille en deux — est le chantier dédié qui
+    récupérera ces états proprement). Signature : largeur
+    >= 1000 pt et rapport largeur/hauteur d'une feuille A3
+    paysage (~1,41)."""
+    try:
+        w = float(getattr(page, "width", 0) or 0)
+        h = float(getattr(page, "height", 0) or 0)
+    except (TypeError, ValueError):
+        return False
+    if w < 1000 or h <= 0:
+        return False
+    return 1.35 < (w / h) < 1.48
+
+
 class FinancialExtractor:
     """Extrait les données financières structurées d'un rapport PDF.
     confidence_threshold : le seuil de rejet (voir l'en-tête).
@@ -298,7 +322,8 @@ class FinancialExtractor:
         tables = page.extract_tables()
         results = self._metrics_from_tables(
             tables, page_idx, page_text, context_unit, "table")
-        if not results and _is_statement_page(page_text):
+        if not results and _is_statement_page(page_text) \
+                and not _is_spread_page(page):
             # Étape 45 : la page n'a donné AUCUN indicateur avec
             # la stratégie « lignes » — cas réel : le compte de
             # résultat consolidé IFRS de COSUMAR 2022 (p.88), sans

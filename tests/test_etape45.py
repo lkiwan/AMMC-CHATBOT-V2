@@ -24,9 +24,11 @@ class FakePage:
     """extract_tables() sans réglages = la grille illisible ;
     avec la stratégie texte = le vrai tableau."""
 
-    def __init__(self, text, text_table):
+    def __init__(self, text, text_table, width=595, height=842):
         self._text = text
         self._text_table = text_table
+        self.width = width
+        self.height = height
 
     def extract_text(self):
         return self._text
@@ -66,4 +68,16 @@ class TestTextFallback:
             "Les investissements consolidés se détaillent ainsi",
             GOOD_TABLE)
         out = FinancialExtractor()._process_page(page, 73)
+        assert out == []
+
+
+class TestSpreadContainment:
+    def test_no_fallback_on_spread_page(self):
+        # Étape 48 : une double page A3 (Managem) ne doit pas
+        # passer par le repli texte — ses colonnes mélangées
+        # fabriquent de faux chiffres.
+        page = FakePage(
+            "COMPTE DE RÉSULTAT CONSOLIDÉ (En millions de dirhams)",
+            GOOD_TABLE, width=1190, height=842)
+        out = FinancialExtractor()._process_page(page, 84)
         assert out == []
