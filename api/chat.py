@@ -53,6 +53,7 @@ from config import (CHROMA_DIR, CHUNKS_DIR, GLOBAL_COLLECTION, HISTORY_LIMIT,
 
 from api.statement_tables import detect_statement_kind, statement_answer
 from api.direct_answers import comparison_answer, metric_answer
+from api.interpretation import interpretation_answer
 from api.ratios import bfr_answer, ratio_answer, ratio_comparison_answer
 from api.conversation import conversation_answer
 
@@ -103,6 +104,11 @@ SYSTEM = (
     "Pour un petit nombre d'elements, utilise une liste a puces. "
     "Un court titre en gras ou en titre de niveau 3 peut introduire chaque partie. "
     "Chiffres et unites sont conserves tels quels (montants en milliers de dirhams)."
+    "Quand tu commentes une evolution ou un resultat : un chiffre negatif reste "
+    "mauvais meme s il s ameliore (une baisse de 0,5 % apres une baisse de 1 % est "
+    "une baisse qui ralentit, jamais un bon resultat) ; une perte qui diminue reste "
+    "une perte. Distingue toujours le niveau (positif ou negatif) et la tendance "
+    "(hausse ou baisse), sans jamais les confondre."
 )
 
 _corpus: list[dict] | None = None
@@ -724,6 +730,8 @@ def answer_stream(
             question, eff_company, eff_year
         ) or bfr_answer(
             question, eff_company, eff_year
+        ) or interpretation_answer(
+            question, eff_company, eff_year, metric_hint=eff_metric
         ) or comparison_answer(question, eff_year) or metric_answer(
             question, eff_company, eff_year, metric_hint=eff_metric
         )
@@ -806,6 +814,8 @@ def answer_stream_tokens(
             question, eff_company, eff_year
         ) or bfr_answer(
             question, eff_company, eff_year
+        ) or interpretation_answer(
+            question, eff_company, eff_year, metric_hint=eff_metric
         ) or comparison_answer(question, eff_year) or metric_answer(
             question, eff_company, eff_year, metric_hint=eff_metric
         )
