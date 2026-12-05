@@ -47,7 +47,7 @@ from .validator import (
     validate_balance_sheet, validate_income_statement,
     validate_year,
 )
-from .vocabulary import normalize_metric_name
+from .vocabulary import _fold, normalize_metric_name
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +109,40 @@ class ExtractionResult:
 
 
 # ── Extractor ─────────────────────────────────────────────────────────────────
+
+# Étape 45 : titres qui signalent une page d'ÉTAT financier
+# (bilan, compte de résultat, flux). Le repli « texte » ne sert
+# que sur ces pages : sur une page de commentaire (rapport
+# d'activité), la lecture par alignement attache des nombres
+# du texte à des libellés voisins — cas réel COSUMAR 2022
+# p.73 : un faux « chiffre d'affaires » de 9 037 (des tonnes
+# de production) battait le vrai 10 432,9 du compte de
+# résultat. Titres en texte PLIÉ (sans accents, minuscules).
+_STATEMENT_PAGE_MARKERS = (
+    "compte de resultat",
+    "compte de produits et charges",
+    "tableau de flux",
+    "tableau des flux",
+    "bilan consolide",
+    "bilan social",
+    "etat de synthese",
+    "etats de synthese",
+)
+
+
+def _is_statement_page(page_text: str) -> bool:
+    """La page porte-t-elle le titre d'un état financier ?
+    « bilan » seul est trop vague (on le trouve dans le texte
+    courant) : on exige les formes composées ci-dessus, ou le
+    mot « bilan » dans les 300 premiers caractères (l'en-tête
+    de la page)."""
+    if not page_text:
+        return False
+    folded = _fold(page_text)
+    if any(marker in folded for marker in _STATEMENT_PAGE_MARKERS):
+        return True
+    return "bilan" in _fold(page_text[:300])
+
 
 class FinancialExtractor:
     """Extrait les données financières structurées d'un rapport PDF.
@@ -262,6 +296,41 @@ class FinancialExtractor:
             context_unit = None
 
         tables = page.extract_tables()
+        results = self._metrics_from_tables(
+            tables, page_idx, page_text, context_unit, "table")
+        if not results and _is_statement_page(page_text):
+            # Étape 45 : la page n'a donné AUCUN indicateur avec
+            # la stratégie « lignes » — cas réel : le compte de
+            # résultat consolidé IFRS de COSUMAR 2022 (p.88), sans
+            # grille dessinée exploitable, lu à 0 indicateur
+            # alors que la page porte le chiffre d'affaires
+            # (10 432,9). On réessaie avec la stratégie « texte »
+            # (alignement des mots) : elle ne sert QUE sur les
+            # pages à zéro — jamais elle ne remplace une lecture
+            # qui marche — et ses lignes passent les mêmes gardes
+            # (vocabulaire, confiance, valeurs monstres).
+            try:
+                text_tables = page.extract_tables(table_settings={
+                    "vertical_strategy": "text",
+                    "horizontal_strategy": "text",
+                })
+            except Exception:
+                text_tables = None
+            if text_tables:
+                fallback = self._metrics_from_tables(
+                    text_tables, page_idx, page_text, context_unit,
+                    "text_pattern")
+                # Garde-fou densité : un vrai état donne une
+                # famille de chiffres, pas un nombre isolé.
+                if len(fallback) >= 3:
+                    results = fallback
+        return results
+
+    def _metrics_from_tables(self, tables, page_idx, page_text,
+                             context_unit, method):
+        """Analyse une liste de tableaux d'une page et renvoie
+        les indicateurs qui passent le seuil de confiance."""
+        results: list[ExtractedMetric] = []
         if not tables:
             return results
 
@@ -309,7 +378,7 @@ class FinancialExtractor:
                     source_page=page_idx,
                     source_text=source_snippet,
                     confidence=conf,
-                    extraction_method="table",
+                    extraction_method=method,
                 ))
 
         return results
