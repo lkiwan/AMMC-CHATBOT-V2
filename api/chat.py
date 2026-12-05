@@ -250,43 +250,57 @@ def _resolve_company(question: str, company: str | None) -> str | None:
     return company
 
 
-def _history_context(history) -> tuple[str | None, str | None]:
-    """Étape 42 — la continuité de la conversation.
+def _history_context(history):
+    """Étape 42/43 — la continuité de la conversation.
 
     Les couches de réponse (tableaux, ratios, réponses directes,
     recherche) ne lisent que la question en cours : un suivi
     comme « et en 2022 ? » ou « et son BFR ? » perdait la société
-    et l'année de la question précédente. On les récupère dans
-    la DERNIÈRE question de l'utilisateur dans l'historique.
-    Renvoie (société, année) ou (None, None)."""
+    et l'année des questions précédentes. On les récupère en
+    remontant les questions de l'utilisateur, de la plus récente
+    à la plus ancienne : la société, l'année et l'indicateur se
+    trouvent indépendamment — « Et en 2022 ? » donne l'année,
+    la question d'avant donne la société (Étape 43 : la v1 ne
+    regardait QUE le dernier message, et « Et son résultat
+    net ? » partait chez une autre société).
+    Renvoie (société, année, indicateur normalisé ou None)."""
     if not history:
-        return None, None
-    prev = None
+        return None, None, None
+    from extraction.vocabulary import normalize_metric_name
+
+    comp = yr = metric = None
     for item in reversed(history):
-        if isinstance(item, dict) and item.get("role") == "user" \
-                and item.get("content"):
-            prev = item["content"]
+        if not (isinstance(item, dict) and item.get("role") == "user"
+                and item.get("content")):
+            continue
+        content = item["content"]
+        if comp is None:
+            comp = _resolve_company(content, None)
+        if yr is None:
+            found = _resolve_year(content, None)
+            if isinstance(found, list):
+                found = found[0] if found else None
+            yr = found
+        if metric is None:
+            metric = normalize_metric_name(content)
+        if comp is not None and yr is not None and metric is not None:
             break
-    if not prev:
-        return None, None
-    comp = _resolve_company(prev, None)
-    yr = _resolve_year(prev, None)
-    if isinstance(yr, list):
-        yr = yr[0] if yr else None
-    return comp, yr
+    return comp, yr, metric
 
 
 def _effective_context(question, company, year, history):
     """La société et l'année EFFECTIVES d'une question, par
     priorité : (1) écrites dans la question, (2) héritées de la
-    question précédente (Étape 42), (3) sélection de la barre
+    conversation (Étapes 42/43), (3) sélection de la barre
     latérale. C'est la règle « ce qui est écrit gagne » de
-    l'Étape 19, étendue à la continuité."""
-    prev_company, prev_year = _history_context(history)
+    l'Étape 19, étendue à la continuité. Renvoie aussi
+    l'indicateur hérité (pour « Et pour CIH ? » après une
+    question sur le résultat net)."""
+    prev_company, prev_year, prev_metric = _history_context(history)
     eff_company = _resolve_company(question, None) or prev_company or company
     q_year = _resolve_year(question, None)
     eff_year = q_year if q_year is not None else (prev_year or year)
-    return eff_company, eff_year
+    return eff_company, eff_year, prev_metric
 
 
 def load_store() -> chromadb.Collection | None:
@@ -686,7 +700,7 @@ def answer_stream(
 
     # Mode tableau d'abord : un état complet demandé nommément est
     # servi depuis PostgreSQL, sans le modèle (voir le point 5).
-    eff_company, eff_year = _effective_context(question, company, year, history)
+    eff_company, eff_year, eff_metric = _effective_context(question, company, year, history)
     table = statement_answer(question, eff_company, eff_year)
     if table is not None:
         yield table
@@ -711,7 +725,7 @@ def answer_stream(
         ) or bfr_answer(
             question, eff_company, eff_year
         ) or comparison_answer(question, eff_year) or metric_answer(
-            question, eff_company, eff_year
+            question, eff_company, eff_year, metric_hint=eff_metric
         )
     if direct is not None:
         yield direct
@@ -772,7 +786,7 @@ def answer_stream_tokens(
 
     # Mode tableau d'abord, comme dans answer_stream : le tableau
     # part en un seul morceau, puis les sources ferment le flux.
-    eff_company, eff_year = _effective_context(question, company, year, history)
+    eff_company, eff_year, eff_metric = _effective_context(question, company, year, history)
     table = statement_answer(question, eff_company, eff_year)
     if table is not None:
         text, sources = table
@@ -793,7 +807,7 @@ def answer_stream_tokens(
         ) or bfr_answer(
             question, eff_company, eff_year
         ) or comparison_answer(question, eff_year) or metric_answer(
-            question, eff_company, eff_year
+            question, eff_company, eff_year, metric_hint=eff_metric
         )
     if direct is not None:
         text, sources = direct

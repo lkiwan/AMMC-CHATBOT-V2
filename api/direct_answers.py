@@ -328,7 +328,8 @@ def _render_all_years(
 
 
 def metric_answer(
-    question: str, company_normalized: str | None, year=None
+    question: str, company_normalized: str | None, year=None,
+    metric_hint: str | None = None,
 ) -> tuple[str, list[dict]] | None:
     """Le point d'entrée, appelé par api/chat.py après le mode
     tableau. Rend (texte, sources) ou None (le chat continue)."""
@@ -343,6 +344,11 @@ def metric_answer(
     from extraction.vocabulary import normalize_metric_name
 
     metric = normalize_metric_name(question)
+    if metric is None:
+        # Étape 43 : l'indicateur hérité de la conversation
+        # (« Et pour CIH ? » après une question sur le résultat
+        # net) — seulement si la question n'en nomme aucun.
+        metric = metric_hint
     if metric is None:
         return None
     try:
