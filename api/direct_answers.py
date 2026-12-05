@@ -264,14 +264,51 @@ def _render_single(company: Company, row: FinancialMetric, source: dict) -> str:
     )
 
 
+def _deviant_years(best, years):
+    """Étape 28+47 : les années dont le montant, converti en
+    MAD avec SON unité, s'écarte de plus de 20 fois de la
+    médiane des autres — signature d'une erreur d'échelle à
+    l'extraction. Appliqué dans les deux branches d'affichage
+    depuis l'Étape 47 : avant, la branche « unité unique » ne
+    contrôlait rien (Maroc Telecom : 5 644 052 KMAD au milieu
+    d'années à ~8 000, sans aucun avertissement). Les lignes
+    sans unité sont hors contrôle (échelle inconnue)."""
+    converted = {
+        y: mad
+        for y in years
+        if (mad := _to_mad(best[y].value, best[y].unit)) is not None
+    }
+    if len(converted) < 3:
+        return []
+    ordered = sorted(abs(v) for v in converted.values())
+    median = ordered[len(ordered) // 2]
+    if median <= 0:
+        return []
+    return [
+        y for y, v in converted.items()
+        if abs(v) > 20 * median or abs(v) < median / 20
+    ]
+
+
+def _deviant_note(deviant):
+    return [
+        "",
+        f"⚠ Année(s) {', '.join(str(y) for y in deviant)} : "
+        "l'unité stockée rend le montant incohérent avec "
+        "les autres années — probablement une erreur "
+        "d'unité à l'extraction ; vérifiez dans le PDF.",
+    ]
+
+
 def _render_all_years(
     company: Company, label: str, best: dict[int, FinancialMetric],
     sources: list[dict],
 ) -> str:
     years = sorted(best)
     units = {best[y].unit for y in years}
+    single_unit = len(units) == 1
     lines = [f"### {label} — {company.name} (toutes les années)", ""]
-    if len(units) == 1:
+    if single_unit:
         only = units.pop()
         unit = (
             _UNIT_LABELS.get(only, only) if only
@@ -288,34 +325,13 @@ def _render_all_years(
             f"{_UNIT_LABELS.get(best[y].unit, best[y].unit) if best[y].unit else 'non précisée'} |"
             for y in years
         ]
-        # Étape 28 : garde-fou d'incohérence — converties en MAD,
-        # les années doivent rester du même ordre de grandeur ;
-        # une année 20 fois plus petite ou plus grande que la
-        # médiane a presque sûrement une unité fausse en base
-        # (COSUMAR 2023/2024 étiquetées « milliers » pour des
-        # montants en millions). On la signale au lieu de servir
-        # un tableau faux en silence.
-        converted = {
-            y: mad
-            for y in years
-            if (mad := _to_mad(best[y].value, best[y].unit)) is not None
-        }
-        if len(converted) >= 3:
-            ordered = sorted(abs(v) for v in converted.values())
-            median = ordered[len(ordered) // 2]
-            if median > 0:
-                deviant = [
-                    y for y, v in converted.items()
-                    if abs(v) > 20 * median or abs(v) < median / 20
-                ]
-                if deviant:
-                    lines += [
-                        "",
-                        f"⚠ Année(s) {', '.join(str(y) for y in deviant)} : "
-                        "l'unité stockée rend le montant incohérent avec "
-                        "les autres années — probablement une erreur "
-                        "d'unité à l'extraction ; vérifiez dans le PDF.",
-                    ]
+        deviant = _deviant_years(best, years)
+        if deviant:
+            lines += _deviant_note(deviant)
+    if single_unit:
+        deviant = _deviant_years(best, years)
+        if deviant:
+            lines += _deviant_note(deviant)
     lines += [
         "",
         "Chiffres extraits des rapports annuels — base structurée, "
