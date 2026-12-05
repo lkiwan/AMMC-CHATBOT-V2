@@ -135,6 +135,71 @@ def _verdict_growth(label: str, g1: float, g0: float | None) -> str:
             f"résultat pour le {label}.")
 
 
+def _sector_peers(company_normalized):
+    """(secteur, [normalized des AUTRES sociétés du même
+    secteur]) depuis les métadonnées du scraper — la même
+    source que la liste des sociétés de la plateforme.
+    (None, []) si le secteur est inconnu."""
+    try:
+        from extraction.build_index import load_scraper_meta
+        meta = load_scraper_meta()
+    except Exception:
+        return None, []
+    sector = None
+    by_sector = {}
+    for stem, m in meta.items():
+        key = m.get("company_normalized", stem)
+        sec = (m.get("sector") or "").strip()
+        if key == company_normalized:
+            sector = sec
+        if sec:
+            by_sector.setdefault(sec, set()).add(key)
+    if not sector:
+        return None, []
+    return sector, sorted(by_sector.get(sector, set())
+                          - {company_normalized})
+
+
+def _sector_benchmark(db, company_normalized, metric, year):
+    """Étape 49 — le repère secteur : la médiane des
+    variations du même indicateur, la même année, chez les
+    pairs du même secteur (croissances calculées par le
+    programme, échelles connues et années non suspectes
+    uniquement). Au moins 3 pairs, sinon on s'abstient —
+    une médiane sur 1 ou 2 sociétés ne veut rien dire.
+    Rend (secteur, médiane %, nombre de pairs) ou None."""
+    import statistics
+
+    from api.ratios import _suspect_years
+
+    sector, peers = _sector_peers(company_normalized)
+    if not sector or len(peers) < 3:
+        return None
+    growths = []
+    for peer in peers:
+        pco = (db.query(Company)
+               .filter(Company.normalized_name == peer).first())
+        if pco is None:
+            continue
+        rows = da._best_rows(db, pco, metric)
+        r1, r0 = rows.get(year), rows.get(year - 1)
+        if r1 is None or r0 is None:
+            continue
+        suspects = _suspect_years(rows)
+        if year in suspects or (year - 1) in suspects:
+            continue
+        v1 = da._to_mad(r1.value, r1.unit)
+        v0 = da._to_mad(r0.value, r0.unit)
+        if v1 is None or v0 is None:
+            continue
+        g = _growth(v1, v0)
+        if g is not None:
+            growths.append(g)
+    if len(growths) < 3:
+        return None
+    return sector, statistics.median(growths), len(growths)
+
+
 def interpretation_answer(question, company_normalized, year=None,
                           metric_hint=None):
     """« Le résultat net de COSUMAR en 2022 est-il un bon
@@ -200,6 +265,22 @@ def _build(company_normalized, metric, wanted):
             if g1 is None:
                 return None
             verdict = _verdict_growth(label, g1, g0)
+        bench = (_sector_benchmark(db, company_normalized, metric, year)
+                 if g1 is not None else None)
+        bench_line = ""
+        if bench is not None:
+            sector, median_g, n_peers = bench
+            if g1 > median_g + 0.5:
+                position = "au-dessus de la médiane de son secteur"
+            elif g1 < median_g - 0.5:
+                position = "en dessous de la médiane de son secteur"
+            else:
+                position = "en ligne avec la médiane de son secteur"
+            bench_line = (
+                f"- Repère secteur ({sector}) : médiane des pairs "
+                f"à {da._fmt(round(median_g, 1))} % ({n_peers} sociétés) "
+                f"— {company.name} est {position}.\n"
+            )
         src1 = da._source_for(db, company, row1)
         src0 = da._source_for(db, company, row0)
         text = (
@@ -207,7 +288,8 @@ def _build(company_normalized, metric, wanted):
             f"(calculée par le programme)\n\n"
             f"- {year} : {d1} {unit_label}\n"
             f"- {year - 1} : {d0} {unit_label}\n"
-            f"- Variation : {da._fmt(round(g1, 1)) if g1 is not None else '—'} %\n\n"
+            f"- Variation : {da._fmt(round(g1, 1)) if g1 is not None else '—'} %\n"
+            f"{bench_line}\n"
             f"**Verdict : {verdict}**\n\n"
             f"Chiffres extraits des rapports annuels "
             f"(p.{src1['page']} et p.{src0['page']}) — base structurée. "
