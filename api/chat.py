@@ -250,6 +250,45 @@ def _resolve_company(question: str, company: str | None) -> str | None:
     return company
 
 
+def _history_context(history) -> tuple[str | None, str | None]:
+    """Étape 42 — la continuité de la conversation.
+
+    Les couches de réponse (tableaux, ratios, réponses directes,
+    recherche) ne lisent que la question en cours : un suivi
+    comme « et en 2022 ? » ou « et son BFR ? » perdait la société
+    et l'année de la question précédente. On les récupère dans
+    la DERNIÈRE question de l'utilisateur dans l'historique.
+    Renvoie (société, année) ou (None, None)."""
+    if not history:
+        return None, None
+    prev = None
+    for item in reversed(history):
+        if isinstance(item, dict) and item.get("role") == "user" \
+                and item.get("content"):
+            prev = item["content"]
+            break
+    if not prev:
+        return None, None
+    comp = _resolve_company(prev, None)
+    yr = _resolve_year(prev, None)
+    if isinstance(yr, list):
+        yr = yr[0] if yr else None
+    return comp, yr
+
+
+def _effective_context(question, company, year, history):
+    """La société et l'année EFFECTIVES d'une question, par
+    priorité : (1) écrites dans la question, (2) héritées de la
+    question précédente (Étape 42), (3) sélection de la barre
+    latérale. C'est la règle « ce qui est écrit gagne » de
+    l'Étape 19, étendue à la continuité."""
+    prev_company, prev_year = _history_context(history)
+    eff_company = _resolve_company(question, None) or prev_company or company
+    q_year = _resolve_year(question, None)
+    eff_year = q_year if q_year is not None else (prev_year or year)
+    return eff_company, eff_year
+
+
 def load_store() -> chromadb.Collection | None:
     global _client, _collection
     if _collection is not None:
@@ -647,9 +686,8 @@ def answer_stream(
 
     # Mode tableau d'abord : un état complet demandé nommément est
     # servi depuis PostgreSQL, sans le modèle (voir le point 5).
-    table = statement_answer(
-        question, _resolve_company(question, company), _resolve_year(question, year)
-    )
+    eff_company, eff_year = _effective_context(question, company, year, history)
+    table = statement_answer(question, eff_company, eff_year)
     if table is not None:
         yield table
         return
@@ -667,13 +705,13 @@ def answer_stream(
         direct = None
     else:
         direct = ratio_comparison_answer(
-            question, _resolve_year(question, year)
+            question, eff_year
         ) or ratio_answer(
-            question, _resolve_company(question, company), _resolve_year(question, year)
+            question, eff_company, eff_year
         ) or bfr_answer(
-            question, _resolve_company(question, company), _resolve_year(question, year)
-        ) or comparison_answer(question, _resolve_year(question, year)) or metric_answer(
-            question, _resolve_company(question, company), _resolve_year(question, year)
+            question, eff_company, eff_year
+        ) or comparison_answer(question, eff_year) or metric_answer(
+            question, eff_company, eff_year
         )
     if direct is not None:
         yield direct
@@ -684,8 +722,8 @@ def answer_stream(
         yield ("Index introuvable. Lancez d'abord : python main.py index", [])
         return
 
-    effective_year = _resolve_year(question, year)
-    effective_company = _resolve_company(question, company)
+    effective_year = eff_year
+    effective_company = eff_company
     effective_sector = sector if effective_company else _resolve_sector(question, sector)
     hits = _verified_hits(collection, question, rapport, effective_company, effective_year, effective_sector)
     if not hits:
@@ -734,9 +772,8 @@ def answer_stream_tokens(
 
     # Mode tableau d'abord, comme dans answer_stream : le tableau
     # part en un seul morceau, puis les sources ferment le flux.
-    table = statement_answer(
-        question, _resolve_company(question, company), _resolve_year(question, year)
-    )
+    eff_company, eff_year = _effective_context(question, company, year, history)
+    table = statement_answer(question, eff_company, eff_year)
     if table is not None:
         text, sources = table
         yield (text, None)
@@ -750,13 +787,13 @@ def answer_stream_tokens(
         direct = None
     else:
         direct = ratio_comparison_answer(
-            question, _resolve_year(question, year)
+            question, eff_year
         ) or ratio_answer(
-            question, _resolve_company(question, company), _resolve_year(question, year)
+            question, eff_company, eff_year
         ) or bfr_answer(
-            question, _resolve_company(question, company), _resolve_year(question, year)
-        ) or comparison_answer(question, _resolve_year(question, year)) or metric_answer(
-            question, _resolve_company(question, company), _resolve_year(question, year)
+            question, eff_company, eff_year
+        ) or comparison_answer(question, eff_year) or metric_answer(
+            question, eff_company, eff_year
         )
     if direct is not None:
         text, sources = direct
@@ -769,8 +806,8 @@ def answer_stream_tokens(
         yield ("Index introuvable. Lancez d'abord : python main.py index", [])
         return
 
-    effective_year = _resolve_year(question, year)
-    effective_company = _resolve_company(question, company)
+    effective_year = eff_year
+    effective_company = eff_company
     effective_sector = sector if effective_company else _resolve_sector(question, sector)
     hits = _verified_hits(collection, question, rapport, effective_company, effective_year, effective_sector)
     if not hits:
