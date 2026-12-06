@@ -18,10 +18,12 @@ const SLOP = 10;          // px of movement before we decide this is a swipe
  *            bord droit = page PDF
  *   menu  -> AUCUN glissement (le crochet est éteint tant que le
  *            menu est ouvert) : on touche le chat à côté, il se ferme
- *   PDF   -> UN glissement : bord gauche vers le milieu = fermer
+ *   PDF   -> UN glissement : du MILIEU vers la DROITE = fermer
+ *            (le bord gauche ne fait rien sur cette page)
  * Le bord droit ne répond donc que sur le chat (endEnabled côté
- * App), et le bord gauche change de maître selon la page ouverte
- * (pdfOwnsLeftEdge côté App : PDF ouvert ⇒ il ferme le PDF).
+ * App), le bord gauche ne sert qu'à ouvrir le menu (startEnabled
+ * coupé quand le PDF est ouvert), et la fermeture du PDF passe
+ * par le drag du milieu (middleClose côté App).
  *
  * While the finger is down the panels follow it 1:1 (damped) so the gesture
  * feels connected. `progress` is always "openness" 0 -> 1, for both the opening
@@ -43,6 +45,7 @@ export default function useEdgeSwipe({
   width,
   startEnabled = true,
   endEnabled = true,
+  middleClose = false,
 }) {
   const [edge, setEdge] = useState(null);
   const [progress, setProgress] = useState(0);
@@ -85,6 +88,22 @@ export default function useEdgeSwipe({
       if (t && typeof t.closest === "function" && t.closest("[data-no-swipe]")) return;
 
       const w = window.innerWidth;
+      // Étape 68 — la page PDF se ferme par SON glissement : un
+      // drag qui part du MILIEU de l'écran et part vers la DROITE
+      // (la page suit le doigt et sort par la droite, comme elle
+      // est entrée). On le branche sur le côté « end » : panneau
+      // ouvert, la progression descend quand le doigt avance vers
+      // la droite, et le seuil franchi déclenche la fermeture.
+      if (middleClose && e.clientX >= w * 0.25) {
+        drag.current = {
+          side: "end",
+          wasOpen: true,
+          x0: e.clientX,
+          y0: e.clientY,
+          axis: null,
+        };
+        return;
+      }
       const fromStart = e.clientX <= EDGE;
       const fromEnd = e.clientX >= w - EDGE;
       if (!fromStart && !fromEnd) return;
@@ -155,7 +174,7 @@ export default function useEdgeSwipe({
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
     };
-  }, [enabled, startOpen, endOpen, onToggleStart, onToggleEnd, reset, startEnabled, endEnabled]);
+  }, [enabled, startOpen, endOpen, onToggleStart, onToggleEnd, reset, startEnabled, endEnabled, middleClose]);
 
   // A recognised swipe must not also register as a click. Browsers fire click
   // after a touch gesture, so without this the overlay scrim underneath would

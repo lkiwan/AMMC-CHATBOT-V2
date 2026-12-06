@@ -179,26 +179,31 @@ function PrivateApp() {
   // edge toggles the PDF viewer. Swiping back the other way closes an open
   // panel. Progress is "openness" 0 -> 1 so the panels track the finger in
   // both directions instead of snapping.
-  // Étape 63 : quand le PDF est ouvert, le bord GAUCHE lui appartient.
-  // Le glissement depuis la gauche vers le milieu est le geste « retour »
-  // d'iOS : il doit FERMER le PDF (la page suit le doigt et révèle le
-  // chat), pas ouvrir le menu par-dessus. On prête donc le bord gauche
-  // au PDF : le crochet croit ouvrir un panneau fermé, et la progression
-  // est lue à l'envers pour le panneau PDF.
+  // Étape 68 (remplace 63) : quand le PDF est ouvert, AUCUN bord
+  // ne répond — ni le gauche (le menu ne doit pas s'ouvrir
+  // par-dessus), ni le droit. La page se ferme par son propre
+  // glissement : un drag qui part du milieu de l'écran et part
+  // vers la droite, la page suit le doigt et sort par la droite.
+  // pdfOwnsLeftEdge ne sert plus qu'à garder le menu à zéro
+  // pendant que le PDF est là.
   const pdfOwnsLeftEdge = isMobile && pdfOpen;
   const swipe = useEdgeSwipe({
     // Étape 67 — menu ouvert ⇒ le crochet est ÉTEINT : aucun
     // glissement ne répond, on ferme le menu en touchant le chat
     // à côté (le voile), c'est tout.
     enabled: isMobile && !adminView && !!auth && !sidebarOpen,
-    startOpen: pdfOwnsLeftEdge ? false : sidebarOpen,
+    startOpen: sidebarOpen,
     endOpen: pdfOpen,
     width: isMobile ? window.innerWidth * 0.82 : 0,
-    onToggleStart: pdfOwnsLeftEdge ? togglePdf : toggleSidebar,
+    onToggleStart: toggleSidebar,
     onToggleEnd: togglePdf,
-    // Le bord droit ne répond que sur le chat : PDF ouvert, il est
-    // mort (la page PDF n'a qu'un glissement, celui de gauche).
+    // Étape 68 — sur la page PDF, le bord gauche ne fait RIEN et
+    // le bord droit non plus : la page se ferme par son propre
+    // glissement, du milieu vers la droite (middleClose). Le bord
+    // droit ne répond que sur le chat (il y ouvre le PDF).
+    startEnabled: !pdfOpen,
     endEnabled: !pdfOpen,
+    middleClose: pdfOpen,
   });
   const swipeProgress = swipe.progress;
 
@@ -212,13 +217,7 @@ function PrivateApp() {
         ? 1
         : 0;
   const pdfOpenness =
-    swipe.edge === "end"
-      ? swipeProgress
-      : swipe.edge === "start" && pdfOwnsLeftEdge
-        ? 1 - swipeProgress
-        : pdfOpen
-          ? 1
-          : 0;
+    swipe.edge === "end" ? swipeProgress : pdfOpen ? 1 : 0;
 
   useEffect(() => {
     if (!auth) return;
