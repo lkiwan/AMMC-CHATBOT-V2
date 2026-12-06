@@ -12,6 +12,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { fetchHealth, fetchCompanies, fetchReports, trackEvent } from "./api.js";
 import Sidebar from "./components/Sidebar.jsx";
 import ChatPanel from "./components/ChatPanel.jsx";
+import LogoMark from "./components/Logo.jsx";
 import PdfViewer from "./components/PdfViewer.jsx";
 import Splitter from "./components/Splitter.jsx";
 import Login from "./components/Login.jsx";
@@ -301,10 +302,10 @@ function PrivateApp() {
             <span /><span /><span />
           </button>
           <div className="brand">
-            <img src="/logo.png" alt="AnnualEdge" className="brand-logo" />
+            <LogoMark size={32} />
             <span className="brand-name">AnnualEdge</span>
             <span className="brand-sep" />
-            <span className="brand-sub">Financial Intelligence</span>
+            <span className="brand-sub">L'intelligence des rapports annuels</span>
           </div>
         </div>
 
@@ -320,9 +321,9 @@ function PrivateApp() {
         <div className="topbar-right">
           {stats && (
             <div className="topbar-stats">
-              <Stat label="companies" value={companies.length} />
-              <Stat label="reports"   value={stats.rapports} />
-              <Stat label="excerpts"  value={stats.chunks?.toLocaleString("fr")} />
+              <Stat label="sociétés" value={companies.length} />
+              <Stat label="rapports"   value={stats.rapports} />
+              <Stat label="extraits"  value={stats.chunks?.toLocaleString("fr")} />
             </div>
           )}
           <button
@@ -356,7 +357,7 @@ function PrivateApp() {
                   ? (auth.full_name?.split(" ")[0] || "User")
                   : "Demo"}
             </span>
-            <button className="btn-logout" onClick={handleLogout} title="Sign out">
+            <button className="btn-logout" onClick={handleLogout} title="Se déconnecter">
               <svg viewBox="0 0 16 16" fill="none" width="14" height="14">
                 <path d="M6 2H3a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3M10 11l3-3-3-3M13 8H6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
@@ -415,7 +416,7 @@ function PrivateApp() {
               }}
             >
               <div className="mobile-nav-head">
-                <img src="/logo.png" alt="AnnualEdge" className="mobile-nav-logo" />
+                <LogoMark size={30} />
                 <span className="mobile-nav-title">AnnualEdge</span>
                 <button
                   className="mobile-nav-close"
@@ -435,7 +436,6 @@ function PrivateApp() {
         {/* ── Chat + PDF viewer ── */}
         <main className="main">
           <ChatPanel
-            key={`${activeCompany}-${activeYear}`}
             company={activeCompany}
             companyName={selectedCompany?.company}
             year={activeYear}
@@ -522,7 +522,7 @@ function Stat({ label, value }) {
 
 function StatusBadge({ health }) {
   const state = health === null ? "pending" : health?.index ? "up" : "down";
-  const label = { up: "Ready", pending: "Connecting…", down: "Offline" }[state];
+  const label = { up: "En ligne", pending: "Connexion…", down: "Hors ligne" }[state];
   return (
     <span className={`status-badge ${state}`}>
       <span className="status-dot" />

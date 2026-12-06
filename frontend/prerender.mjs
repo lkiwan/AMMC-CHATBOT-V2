@@ -235,10 +235,9 @@ const landing = shell({
   description: `${SITE.siteName} analyse les rapports annuels des ${T.companies} sociétés cotées à la Bourse de Casablanca. ${T.reports} documents indexés, réponses sourcées page par page.`,
   canonical: `${ORIGIN}/`,
   inner: `      <section class="pub-hero">
-        <img src="/logo.png" alt="${esc(SITE.siteName)}" class="pub-hero-logo" width="88" height="88" />
         <h1>${esc(SITE.siteName)}</h1>
-        <p class="pub-hero-sub">Financial Intelligence · Bourse de Casablanca</p>
-        <p class="pub-lede">Moteur d'analyse des rapports annuels des sociétés cotées à la Bourse de Casablanca. Chaque document est découpé en extraits indexés : posez une question en langage naturel et obtenez une réponse sourcée, avec la page exacte du rapport.</p>
+        <p class="pub-hero-sub">L'intelligence des rapports annuels · Bourse de Casablanca</p>
+        <p class="pub-lede">AnnualEdge lit les rapports annuels officiels publiés à l'AMMC et répond à vos questions en langage simple — le chiffre exact, la société, l'année, et la page du rapport où le vérifier.</p>
         <ul class="pub-stats">
           <li><strong>${T.companies}</strong> sociétés</li>
           <li><strong>${T.reports}</strong> rapports</li>
@@ -274,7 +273,7 @@ const landing = shell({
 
       <section class="pub-index">
         <h2>Index des ${T.companies} sociétés cotées</h2>
-        <p>${T.reports} rapports annuels, ${T.pages.toLocaleString("fr-FR").replace(/ | /g, " ")} pages et ${T.chunks.toLocaleString("fr-FR").replace(/ | /g, " ")} excerpts indexés, classés par secteur.</p>
+        <p>${T.reports} rapports annuels, ${T.pages.toLocaleString("fr-FR").replace(/ | /g, " ")} pages et ${T.chunks.toLocaleString("fr-FR").replace(/ | /g, " ")} extraits indexés, classés par secteur.</p>
         <ul class="pub-chips">
 ${PUBLIC_INDEX.companies
   .slice(0, 60)
@@ -302,7 +301,7 @@ const companiesPage = shell({
   description: `Les ${T.companies} sociétés cotées à la Bourse de Casablanca dont les rapports annuels sont indexés sur ${SITE.siteName}, par secteur.`,
   canonical: `${ORIGIN}/companies`,
   inner: `      <h1>Sociétés cotées indexées</h1>
-      <p class="pub-lede">${T.companies} sociétés cotées à la Bourse de Casablanca, réparties en ${sectorOrder.length} secteurs, pour ${T.reports} rapports annuels et ${T.chunks.toLocaleString("fr-FR").replace(/ | /g, " ")} excerpts indexés. Chaque entrée donne accès aux rapports correspondants.</p>
+      <p class="pub-lede">${T.companies} sociétés cotées à la Bourse de Casablanca, réparties en ${sectorOrder.length} secteurs, pour ${T.reports} rapports annuels et ${T.chunks.toLocaleString("fr-FR").replace(/ | /g, " ")} extraits indexés. Chaque entrée donne accès aux rapports correspondants.</p>
 ${sectorOrder
   .map(
     (s) => `      <section class="pub-sector">
@@ -349,7 +348,7 @@ ${c.years.map((y) => `          <li><strong>${esc(y)}</strong> — rapport annue
         <p>Chiffre d'affaires, résultat net, capacité d'autofinancement, dividendes, indicateurs de rentabilité et structure de l'actionnariat, à partir des comptes annuels publiés. L'outil répond par synthèse sourcée, chaque réponse renvoyant vers la page exacte du rapport.</p>
 
         <h2>À propos d'${esc(SITE.siteName)}</h2>
-        <p>${esc(SITE.siteName)} est un moteur d'analyse des rapports annuels des sociétés cotées à la Bourse de Casablanca. L'index couvre ${T.reports} documents et ${T.companies} sociétés réparties en ${T.sectors} secteurs, découpés en ${T.chunks.toLocaleString("fr-FR").replace(/ | /g, " ")} excerpts indexés pour la recherche.</p>
+        <p>${esc(SITE.siteName)} est un moteur d'analyse des rapports annuels des sociétés cotées à la Bourse de Casablanca. L'index couvre ${T.reports} documents et ${T.companies} sociétés réparties en ${T.sectors} secteurs, découpés en ${T.chunks.toLocaleString("fr-FR").replace(/ | /g, " ")} extraits indexés pour la recherche.</p>
 
         <div class="pub-cta">
           <a class="pub-cta-btn" href="/app">Ouvrir l'application</a>

@@ -11,6 +11,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { deleteHistory, deleteHistoryItem, fetchHistory, fetchMe, fetchSuggestions, sendChatStream, trackEvent } from "../api.js";
 import Markdown from "./Markdown.jsx";
+import LogoMark from "./Logo.jsx";
 
 const LS_KEY       = "ammc-qa-history";
 const MAX_HISTORY  = 20;
@@ -579,7 +580,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     <div className="chat">
       <div className="chat-head">
         <div className="chat-head-left">
-          <img src="/logo.png" alt="AnnualEdge" className="chat-head-brand-logo" />
+          <LogoMark size={30} />
           <div className="chat-context">
             <span className="chat-context-scope">
               {companyName || "Tous les rapports"}
@@ -615,7 +616,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
         {messages.length === 0 && !busy && (
           <div className="chat-welcome">
             <div className="chat-welcome-icon">
-              <img src="/logo.png" alt="AnnualEdge" />
+              <LogoMark size={52} />
             </div>
             <h3 className="chat-welcome-title">
               {companyName ? `Analyse — ${companyName}` : "Analyse multi-rapports"}
@@ -642,7 +643,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
           <div key={i} className={`msg ${m.role}`}>
             {m.role === "assistant" && (
               <div className="msg-avatar">
-                <img src="/logo.png" alt="AE" className="msg-avatar-logo" />
+                <LogoMark size={26} />
               </div>
             )}
             <div className="msg-content">
@@ -851,10 +852,10 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
               <path d="M7 11V7a5 5 0 0 1 10 0v4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
             </svg>
             <div className="demo-limit-text">
-              <p className="demo-limit-title">Chat limit reached</p>
+              <p className="demo-limit-title">Limite de messages atteinte</p>
               <p className="demo-limit-sub">
-                You can still <strong>browse companies and view PDF reports</strong> freely.
-                Contact the admin to unlock full chat access.
+                Vous pouvez toujours <strong>parcourir les sociétés et consulter les rapports PDF</strong> librement.
+                Contactez l'administrateur pour débloquer le chat complet.
               </p>
             </div>
           </div>
@@ -863,13 +864,13 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
               <svg viewBox="0 0 12 12" fill="none" width="10" height="10">
                 <path d="M2 6l3 3 5-5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
-              Browse reports
+              Parcourir les rapports
             </span>
             <span className="demo-pill allowed">
               <svg viewBox="0 0 12 12" fill="none" width="10" height="10">
                 <path d="M2 6l3 3 5-5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
               </svg>
-              View PDFs
+              Voir les PDF
             </span>
             <span className="demo-pill blocked">
               <svg viewBox="0 0 12 12" fill="none" width="10" height="10">

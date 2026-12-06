@@ -16,6 +16,7 @@ import {
   fetchAdminResetPassword,
   trackError,
 } from "../api.js";
+import LogoMark from "./Logo.jsx";
 
 const REFRESH_MS = 30_000;
 
@@ -122,7 +123,7 @@ export default function AdminDashboard({ onClose }) {
       <div className="adash-layout">
         <aside className="adash-side">
           <div className="adash-side-brand">
-            <img src="/logo.png" alt="AnnualEdge" className="adash-side-logo" />
+            <LogoMark size={30} />
             <div>
               <div className="adash-side-title">Pilotage</div>
               <div className="adash-side-badge">Admin</div>
@@ -740,7 +741,7 @@ function UserMessagesModal({
     <div className="adash-umodal" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="adash-umodal-box">
         <div className="adash-umodal-head">
-          <img className="adash-umodal-brand" src="/logo.png" alt="AE" />
+          <LogoMark size={22} />
           <div className="adash-umodal-meta">
             <div className="adash-umodal-name">{fullName}</div>
             <div className="adash-umodal-sub">{sub}</div>
@@ -787,7 +788,7 @@ function UserMessage({ m, anon }) {
         <div className="adash-conv-bubble user">{m.question || "—"}</div>
       </div>
       <div className="adash-conv-row assistant">
-        <img className="adash-conv-avatar" src="/logo.png" alt="AE" />
+        <LogoMark size={22} />
         <div className="adash-conv-assistant">
           <div className="adash-conv-bubble assistant">
             {m.answer || (anon ? "Réponse non enregistrée (visiteur anonyme)" : "—")}

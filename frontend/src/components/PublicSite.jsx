@@ -8,6 +8,7 @@ import React, { useEffect, useState } from "react";
 import { TICKERS, LOGO_URLS } from "../data/logos.js";
 import { PUBLIC_INDEX } from "../data/publicIndex.js";
 import LegalRoute, { LEGAL_PAGES } from "./LegalSite.jsx";
+import LogoMark from "./Logo.jsx";
 import SITE from "../content/site.json";
 
 /**
@@ -62,8 +63,11 @@ function head(title, description) {
 
 const SITE_URL = "https://www.aivox.website";
 
-function tickerFor(name) {
-  return TICKERS[name] || "";
+function tickerFor(normalized) {
+  // Étape 62 : TICKERS et LOGO_URLS sont indexés par nom NORMALISÉ —
+  // les interroger avec le nom d'affichage rendait toujours
+  // undefined (ni logo ni ticker sur les pages publiques).
+  return TICKERS[normalized] || "";
 }
 
 // ── One company ────────────────────────────────────────────────────────────
@@ -83,8 +87,8 @@ function CompanyPage({ name }) {
 
   if (!found) return <PublicShell><NotFound what={name} /></PublicShell>;
 
-  const ticker = tickerFor(found.company);
-  const logo = LOGO_URLS[found.company];
+  const ticker = tickerFor(found.company_normalized);
+  const logo = LOGO_URLS[found.company_normalized];
   const sector = found.sector || "Non classé";
   const years = found.years || [];
 
@@ -162,7 +166,7 @@ function CompaniesPage() {
       <p className="pub-lede">
         {companies.length} sociétés cotées à la Bourse de Casablanca, réparties en{" "}
         {sectors.length} secteurs, pour {reports.reports} rapports annuels et{" "}
-        {reports.chunks.toLocaleString("fr")} excerpts indexés. Chaque entrée donne
+        {reports.chunks.toLocaleString("fr")} extraits indexés. Chaque entrée donne
         accès aux rapports correspondants.
       </p>
 
@@ -174,7 +178,7 @@ function CompaniesPage() {
               <li key={c.company_normalized}>
                 <a href={`/company/${slugify(c.company)}`}>{c.company}</a>
                 <span className="pub-list-meta">
-                  {tickerFor(c.company) && <code>{tickerFor(c.company)}</code>}
+                  {tickerFor(c.company_normalized) && <code>{tickerFor(c.company_normalized)}</code>}
                   {c.years.length} rapport{c.years.length > 1 ? "s" : ""}
                 </span>
               </li>
@@ -187,7 +191,7 @@ function CompaniesPage() {
   );
 }
 
-// ── Landing ────────────────────────────────────────────────────────────────
+// ── Landing — la « une » du journal financier (Étape 62) ───────────────────
 function LandingPage() {
   const { companies, reports } = usePublicData();
 
@@ -196,75 +200,152 @@ function LandingPage() {
     `AnnualEdge analyse les rapports annuels des ${companies.length} sociétés cotées à la Bourse de Casablanca. ${reports.reports} documents indexés, réponses sourcées page par page.`,
   );
 
+  // Les secteurs affichés sont calculés depuis l'index réel
+  // (les 8 plus gros), jamais écrits à la main.
+  const counts = {};
+  for (const c of companies) counts[c.sector] = (counts[c.sector] || 0) + 1;
+  const topSectors = Object.entries(counts)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8);
+
   return (
     <PublicShell>
-      <section className="pub-hero">
-        <img src="/logo.png" alt="AnnualEdge" className="pub-hero-logo" width="88" height="88" />
-        <h1>AnnualEdge</h1>
-        <p className="pub-hero-sub">Financial Intelligence · Bourse de Casablanca</p>
-        <p className="pub-lede">
-          Moteur d'analyse des rapports annuels des sociétés cotées à la Bourse de
-          Casablanca. Chaque document est découpé en extraits indexés : posez une
-          question en langage naturel et obtenez une réponse sourcée, avec la page
-          exacte du rapport.
-        </p>
+      <div className="j-dateline">
+        <span>Bourse de Casablanca · Rapports annuels officiels</span>
+        <span>Source : AMMC</span>
+        <span>Édition en continu</span>
+      </div>
 
-        <ul className="pub-stats">
-          <li><strong>{companies.length}</strong> sociétés</li>
-          <li><strong>{reports.reports}</strong> rapports</li>
-          <li><strong>{reports.chunks.toLocaleString("fr")}</strong> extraits indexés</li>
-          <li><strong>{reports.sectors}</strong> secteurs</li>
-        </ul>
-
-        <div className="pub-cta">
-          <a href="/app" className="pub-cta-btn">
-            Ouvrir l'application
-          </a>
-        </div>
-      </section>
-
-      <section className="pub-features">
-        <h2>Ce que fait AnnualEdge</h2>
-        <div className="pub-grid">
-          <div>
-            <h3>Analyse sourcée</h3>
-            <p>Chaque réponse cite la société, le rapport et la page exacte d'où elle provient.</p>
+      <div className="j-hero">
+        <div>
+          <div className="j-kicker">
+            {companies.length} sociétés cotées · Une seule question suffit
           </div>
-          <div>
-            <h3>Couverture sectorielle</h3>
-            <p>Banques, assurances, télécoms, Energie, Immobilier, Agroalimentaire, Mines et plus encore.</p>
-          </div>
-          <div>
-            <h3>Plusieurs exercices</h3>
-            <p>Interrogez un même groupe sur plusieurs années pour suivre l'évolution de ses agrégats.</p>
-          </div>
-          <div>
-            <h3>Visionneuse intégrée</h3>
-            <p>La page source s'ouvre directement à côté de la conversation, sans quitter l'écran.</p>
-          </div>
-        </div>
-      </section>
-
-      <section className="pub-index">
-        <h2>Index des sociétés</h2>
-        <p>
-          {companies.length} sociétés cotées, classées par secteur, avec leurs rapports
-          annuels disponibles.
-        </p>
-        <ul className="pub-chips">
-          {companies.slice(0, 60).map((c) => (
-            <li key={c.company_normalized}>
-              <a href={`/company/${slugify(c.company)}`}>{c.company}</a>
-            </li>
-          ))}
-        </ul>
-        {companies.length > 60 && (
-          <p className="pub-more">
-            <a href="/companies">Voir les {companies.length} sociétés →</a>
+          <h1>
+            Chaque chiffre de la Bourse, <em>avec sa page.</em>
+          </h1>
+          <p className="j-lede">
+            AnnualEdge lit les rapports annuels officiels publiés à l'AMMC et
+            répond à vos questions en langage simple — le chiffre exact, la
+            société, l'année, et la page du rapport où le vérifier. Rien
+            d'inventé : si le chiffre n'est pas dans le rapport,
+            l'application le dit.
           </p>
-        )}
+          <div className="j-hero-cta">
+            <a className="j-btn j-btn-primary" href="/app">
+              Poser une question
+            </a>
+            <a className="j-btn j-btn-ghost" href="/companies">
+              Voir les {companies.length} sociétés
+            </a>
+          </div>
+          <p className="j-hero-note">
+            Sans inscription pour essayer · 3 questions en mode découverte
+          </p>
+        </div>
+
+        <div className="j-proof">
+          <div className="j-proof-head">
+            <span>Exemple réel</span>
+            <span>Réponse en 0,8 s</span>
+          </div>
+          <div className="j-proof-body">
+            <p className="j-proof-q">
+              « Quel est le résultat net de COSUMAR en 2024 ? »
+            </p>
+            <p className="j-proof-a">
+              <strong>850,3 millions de MAD.</strong>
+              <br />
+              Chiffre extrait du rapport annuel — base structurée, recopié
+              sans calcul du modèle.
+            </p>
+            <span className="j-src">COSUMAR (2024), p.106</span>
+          </div>
+          <div className="j-proof-foot">
+            Chaque réponse cite sa source. Un clic ouvre le rapport officiel
+            à la page exacte.
+          </div>
+        </div>
+      </div>
+
+      <div className="j-figures">
+        <div className="j-fig">
+          <b>{reports.reports}</b>
+          <span>Rapports analysés</span>
+        </div>
+        <div className="j-fig">
+          <b>{companies.length}</b>
+          <span>Sociétés cotées</span>
+        </div>
+        <div className="j-fig">
+          <b>{reports.chunks.toLocaleString("fr")}</b>
+          <span>Extraits indexés</span>
+        </div>
+        <div className="j-fig">
+          <b>{reports.sectors}</b>
+          <span>Secteurs couverts</span>
+        </div>
+      </div>
+
+      <section className="j-section">
+        <div className="j-sec-head">
+          <span className="j-sec-no">01</span>
+          <h2>Comment ça marche</h2>
+        </div>
+        <div className="j-steps">
+          <div className="j-step">
+            <div className="n">1</div>
+            <h3>Posez la question</h3>
+            <p>
+              En français ou en anglais, comme à un analyste : « Compare le
+              chiffre d'affaires de COSUMAR et MANAGEM en 2024 ».
+            </p>
+          </div>
+          <div className="j-step">
+            <div className="n">2</div>
+            <h3>Le chiffre vient de la base</h3>
+            <p>
+              Les montants sont lus dans les états financiers des rapports
+              officiels et recopiés tels quels — les ratios sont calculés
+              par le programme, jamais estimés par le modèle.
+            </p>
+          </div>
+          <div className="j-step">
+            <div className="n">3</div>
+            <h3>Vérifiez à la page près</h3>
+            <p>
+              Chaque réponse porte sa citation. Ouvrez le rapport officiel à
+              la page indiquée et contrôlez le chiffre vous-même.
+            </p>
+          </div>
+        </div>
       </section>
 
+      <section className="j-section">
+        <div className="j-sec-head">
+          <span className="j-sec-no">02</span>
+          <h2>Toute la cote, par secteur</h2>
+        </div>
+        <div className="j-sectors">
+          {topSectors.map(([sector, n]) => (
+            <div className="j-srow" key={sector}>
+              <span className="nm">{sector}</span>
+              <span className="ct">
+                {n} société{n > 1 ? "s" : ""}
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <div className="j-final">
+        <div className="j-kicker">Commencer</div>
+        <h2>Le prochain chiffre que vous cherchez est déjà dans un rapport.</h2>
+        <p>Posez la question — la réponse arrive avec sa page. C'est tout.</p>
+        <a className="j-btn j-btn-primary" href="/app">
+          Ouvrir l'application
+        </a>
+      </div>
     </PublicShell>
   );
 }
@@ -284,7 +365,7 @@ function PublicShell({ children }) {
     <div className="pub">
       <header className="pub-nav">
         <a className="pub-brand" href="/">
-          <img src="/logo.png" alt="" width="26" height="26" />
+          <LogoMark size={30} />
           <span>AnnualEdge</span>
         </a>
         <nav>

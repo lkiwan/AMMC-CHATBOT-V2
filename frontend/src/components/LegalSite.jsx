@@ -3,6 +3,7 @@
 import React, { useEffect } from "react";
 import SITE from "../content/site.json";
 import LEGAL from "../content/legal.json";
+import LogoMark from "./Logo.jsx";
 
 /**
  * Static informational pages: privacy policy, about, contact, terms.
@@ -48,7 +49,7 @@ export default function LegalRoute({ pageKey }) {
     <div className="pub">
       <header className="pub-nav">
         <a className="pub-brand" href="/">
-          <img src="/logo.png" alt="" width="26" height="26" />
+          <LogoMark size={30} />
           <span>{SITE.siteName}</span>
         </a>
         <nav>
@@ -98,7 +99,7 @@ export default function LegalRoute({ pageKey }) {
           <p>{SITE.siteName} — {SITE.tagline}.</p>
           <p className="pub-foot-links">
             <a href="/privacy">Confidentialité</a> ·{" "}
-            <a href="/terms">Conditions</a> ·{" "}
+            <a href="/conditions">Conditions</a> ·{" "}
             <a href="/about">À propos</a> ·{" "}
             <a href="/contact">Contact</a> ·{" "}
             <a href="/app">Se connecter</a>

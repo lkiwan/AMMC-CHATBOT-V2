@@ -8,6 +8,7 @@
 
 import React, { useState } from "react";
 import { loginUser, signup, trackEvent } from "../api.js";
+import LogoMark from "./Logo.jsx";
 
 // ── Credentials — change these as needed ──────────────────────
 const DEMO_EMAIL    = "demo@annualedge.com";
@@ -140,8 +141,8 @@ export default function Login({ onLogin }) {
 
         {/* Brand */}
         <div className="login-brand">
-          <img src="/logo.png" alt="AnnualEdge" className="login-logo" />
-          <p className="login-sub">Financial Intelligence Platform</p>
+          <LogoMark size={46} />
+          <p className="login-sub">L'intelligence des rapports annuels</p>
         </div>
 
         {/* Mode toggle */}
@@ -260,12 +261,12 @@ export default function Login({ onLogin }) {
           /* ── Login form ── */
           <form className="login-form" onSubmit={handleSubmit} noValidate>
             <div className="login-field">
-              <label className="login-label" htmlFor="login-email">Email</label>
+              <label className="login-label" htmlFor="login-email">E-mail</label>
               <input
                 id="login-email"
                 type="email"
                 className="login-input"
-                placeholder="you@example.com"
+                placeholder="vous@exemple.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 autoFocus
@@ -275,7 +276,7 @@ export default function Login({ onLogin }) {
             </div>
 
             <div className="login-field">
-              <label className="login-label" htmlFor="login-password">Password</label>
+              <label className="login-label" htmlFor="login-password">Mot de passe</label>
               <div className="login-pwd-wrap">
                 <input
                   id="login-password"
@@ -291,7 +292,7 @@ export default function Login({ onLogin }) {
                   type="button"
                   className="login-eye"
                   onClick={() => setShowPwd((v) => !v)}
-                  aria-label={showPwd ? "Hide password" : "Show password"}
+                  aria-label={showPwd ? "Masquer le mot de passe" : "Afficher le mot de passe"}
                 >
                   {showPwd ? (
                     <svg viewBox="0 0 20 20" fill="none" width="16" height="16">
@@ -325,7 +326,7 @@ export default function Login({ onLogin }) {
               {loading ? (
                 <span className="login-spinner" />
               ) : (
-                "Sign in"
+                "Se connecter"
               )}
             </button>
           </form>
@@ -335,7 +336,7 @@ export default function Login({ onLogin }) {
           <>
             {/* Divider */}
             <div className="login-divider">
-              <span>or</span>
+              <span>ou</span>
             </div>
 
             {/* Demo quick access */}
@@ -344,7 +345,7 @@ export default function Login({ onLogin }) {
               className="login-demo-btn"
               onClick={handleDemoLogin}
               disabled={loading}
-              title={demoBlocked ? "Demo messages exhausted" : `${DEMO_MSG_LIMIT - demoMsgsUsed} free message${DEMO_MSG_LIMIT - demoMsgsUsed > 1 ? "s" : ""} remaining`}
+              title={demoBlocked ? "Messages démo épuisés" : `${DEMO_MSG_LIMIT - demoMsgsUsed} message${DEMO_MSG_LIMIT - demoMsgsUsed > 1 ? "s" : ""} gratuit${DEMO_MSG_LIMIT - demoMsgsUsed > 1 ? "s" : ""} restant${DEMO_MSG_LIMIT - demoMsgsUsed > 1 ? "s" : ""}`}
             >
               {loading ? (
                 <span className="login-spinner login-spinner-dark" />
@@ -353,7 +354,7 @@ export default function Login({ onLogin }) {
                   <svg viewBox="0 0 16 16" fill="none" width="14" height="14">
                     <path d="M2 4h12M2 8h8M2 12h6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/>
                   </svg>
-                  Continue — Browse &amp; PDF only
+                  Continuer — Sociétés &amp; PDF seulement
                 </>
               ) : (
                 <>
@@ -361,9 +362,9 @@ export default function Login({ onLogin }) {
                     <circle cx="8" cy="5" r="3" stroke="currentColor" strokeWidth="1.4"/>
                     <path d="M2 14c0-3.3 2.7-6 6-6s6 2.7 6 6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/>
                   </svg>
-                  Demo Account
+                  Compte démo
                   <span className="login-demo-badge">
-                    {DEMO_MSG_LIMIT - demoMsgsUsed} chat free
+                    {DEMO_MSG_LIMIT - demoMsgsUsed} messages gratuits
                   </span>
                 </>
               )}
@@ -387,7 +388,7 @@ export default function Login({ onLogin }) {
                 <rect x="3" y="7.5" width="10" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.3"/>
                 <path d="M5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/>
               </svg>
-              Demo messages exhausted — contact admin
+              Messages démo épuisés — contactez l'administrateur
             </span>
           ) : (
             <span className="login-uses">
