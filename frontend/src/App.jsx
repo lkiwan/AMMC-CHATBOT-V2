@@ -123,34 +123,38 @@ function PrivateApp() {
     return () => clearTimeout(t);
   }, [peekPending, pdfReadyKey, sourceKey, pdfOpen]);
 
-  // Étape 61 — le geste « retour » du téléphone doit fermer le
-  // panneau PDF et revenir au CHAT, pas quitter l'app vers la page
-  // d'accueil. Principe : quand le panneau s'ouvre (téléphone
-  // seulement), on pose une entrée d'historique à nous ; le geste
-  // retour la consomme (popstate) et on ferme le panneau au lieu de
-  // naviguer. Si le panneau se ferme autrement (bouton Fermer,
-  // glissement), on retire notre entrée en silence.
-  const pdfTrap = useRef(false);
+  // Étape 64 — une fois connecté (ou en démo), la page d'accueil ne
+  // doit JAMAIS revenir par le geste retour : l'app se comporte
+  // comme une app. On garde en permanence une entrée « garde » au
+  // sommet de l'historique : chaque retour ferme d'abord ce qui est
+  // ouvert (le PDF, puis le menu), puis il est absorbé et la garde
+  // est reposée. On ne quitte l'app que par les boutons prévus
+  // (déconnexion). Sans session (écran de connexion), pas de garde :
+  // le retour reste libre. (Remplace le piège limité au PDF de
+  // l'Étape 61.)
+  const guardSet = useRef(false);
   useEffect(() => {
-    if (isMobile && pdfOpen && !pdfTrap.current) {
-      window.history.pushState({ aePdfPanel: true }, "");
-      pdfTrap.current = true;
-    } else if ((!pdfOpen || !isMobile) && pdfTrap.current) {
-      pdfTrap.current = false;
-      window.history.back();
+    if (!auth) {
+      guardSet.current = false;
+      return undefined;
     }
-  }, [pdfOpen, isMobile]);
-  useEffect(() => {
+    if (!guardSet.current) {
+      window.history.pushState({ aeAppGuard: true }, "");
+      guardSet.current = true;
+    }
     const onPopState = () => {
-      if (!pdfTrap.current) return;
-      pdfTrap.current = false;
-      setPeeking(false);
-      setPeekPending(false);
-      setPdfOpen(false);
+      if (pdfOpen) {
+        setPeeking(false);
+        setPeekPending(false);
+        setPdfOpen(false);
+      } else if (sidebarOpen) {
+        setSidebarOpen(false);
+      }
+      window.history.pushState({ aeAppGuard: true }, "");
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [auth, pdfOpen, sidebarOpen]);
 
   // Only one side panel may be open at a time. On a phone the menu is a
   // full-screen drawer and the PDF is a full-screen overlay, so showing both
