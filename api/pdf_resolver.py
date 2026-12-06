@@ -18,9 +18,15 @@ lit la page et on y cherche le lien du fichier, avec les mêmes
 
 Fonctions pures (texte en entrée, adresse en sortie) : testables sans
 réseau, sans base, sans navigateur.
+
+Étape 58 — le même module porte les deux aides du CACHE disque des
+fichiers : la clé d'un document (empreinte de son adresse de page) et
+l'éviction des plus vieux fichiers quand le cache dépasse son plafond.
 """
 
+import hashlib
 import re
+from pathlib import Path
 from urllib.parse import urljoin
 
 _HREF_RE = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.I)
@@ -72,3 +78,46 @@ def extract_pdf_file_url(html: str, page_url: str) -> str | None:
             return urljoin(page_url, _clean(nxt.group(1)))
 
     return None
+
+
+def cache_key_for(page_url: str) -> str:
+    """Empreinte stable d'une adresse de page : le nom du fichier cache.
+
+    Deux pages différentes donnent deux clés différentes ; la même page
+    donne toujours la même clé, donc le même fichier sur le disque.
+    """
+    return hashlib.sha256((page_url or "").encode("utf-8")).hexdigest()
+
+
+def evict_cache_to_cap(cache_dir: Path, cap_bytes: int, keep: Path | None = None) -> None:
+    """Fait rentrer le cache sous son plafond, plus vieux d'abord.
+
+    On supprime les fichiers « .pdf » du plus ancien au plus récent
+    (date de modification) jusqu'à passer sous le plafond. Le fichier
+    « keep » (celui qu'on vient d'écrire) n'est jamais supprimé.
+    """
+    try:
+        files = [p for p in cache_dir.glob("*.pdf") if p.is_file()]
+    except OSError:
+        return
+    total = 0
+    for path in files:
+        try:
+            total += path.stat().st_size
+        except OSError:
+            pass
+    if total <= cap_bytes:
+        return
+    files.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0)
+    for path in files:
+        if total <= cap_bytes:
+            break
+        if keep is not None and path == keep:
+            continue
+        try:
+            size = path.stat().st_size
+            path.unlink()
+            total -= size
+        except OSError:
+            pass
+

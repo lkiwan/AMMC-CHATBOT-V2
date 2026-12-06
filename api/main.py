@@ -61,7 +61,7 @@ sys.path.insert(0, str(ROOT))
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -73,7 +73,8 @@ from extraction.build_index import (build_index, find_pdfs, iter_reports,
                                     load_registry, load_scraper_meta)
 from api.chat import answer, answer_stream_tokens, invalidate, load_store
 from api.suggest import suggest_questions
-from api.pdf_resolver import extract_pdf_file_url, is_pdf_file_url
+from api.pdf_resolver import (cache_key_for, evict_cache_to_cap,
+                              extract_pdf_file_url, is_pdf_file_url)
 from config import (API_TOKEN, CHUNKS_DIR, CORS_ORIGINS, LLM_MODEL, PDFS_DIR,
                     RATE_LIMIT_PER_MIN, RAW_DIR, WATCH_ENABLED)
 from extraction.extract import sanitize_stem
@@ -690,6 +691,12 @@ def pdfs():
 # change pas, donc on le garde pour la vie du serveur.
 _PDF_FILE_CACHE: dict[str, str] = {}
 
+# Étape 58 — cache DISQUE des fichiers PDF (data/pdfs/cache, volume
+# persistant en production). Plafond : au-delà, les plus vieux fichiers
+# sont supprimés (voir evict_cache_to_cap).
+_PDF_CACHE_DIR = PDFS_DIR / "cache"
+_PDF_CACHE_CAP_BYTES = 500 * 1024 * 1024
+
 
 @app.get("/api/pdf")
 async def pdf_proxy(request: Request):
@@ -704,6 +711,12 @@ async def pdf_proxy(request: Request):
     « Pièce jointe » (api/pdf_resolver.py), puis on sert le vrai
     fichier. Avant ce correctif, la page HTML partait avec l'étiquette
     « application/pdf » et la visionneuse restait blanche.
+
+    Étape 58 — le fichier est téléchargé UNE fois et gardé sur le
+    disque du serveur, puis servi par FileResponse : longueur exacte
+    (Content-Length) et lectures par morceaux (Range/206) comprises.
+    L'ancien envoi « en flux », sans longueur et sans Range, était
+    refusé par la visionneuse PDF d'iOS (cadre blanc, point « ? »).
     """
     url = request.query_params.get("url", "")
     if not url.startswith(("http://", "https://")):
@@ -714,10 +727,6 @@ async def pdf_proxy(request: Request):
         host = ""
     if not host.endswith("ammc.ma"):
         raise HTTPException(status_code=400, detail="Domaine PDF non autorise.")
-
-    headers = {}
-    if request.headers.get("range"):
-        headers["Range"] = request.headers["range"]
 
     client = httpx.AsyncClient(
         follow_redirects=True,
@@ -764,34 +773,45 @@ async def pdf_proxy(request: Request):
                 )
             _PDF_FILE_CACHE[url] = target
 
-    try:
-        resp = await client.send(client.build_request("GET", target, headers=headers), stream=True)
-    except Exception as exc:
-        await client.aclose()
-        raise HTTPException(status_code=502, detail=f"PDF injoignable : {type(exc).__name__}")
-
-    if resp.status_code >= 400:
-        await client.aclose()
-        raise HTTPException(status_code=502, detail="PDF indisponible.")
-
-    out_headers = {
-        "Content-Type": "application/pdf",
-        "Content-Disposition": "inline",
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "public, max-age=3600",
-    }
-    if resp.status_code == 206 and resp.headers.get("content-range"):
-        out_headers["Content-Range"] = resp.headers["content-range"]
-
-    async def stream():
+    # Étape 58 — servir depuis le cache disque ; télécharger si absent.
+    cache_file = _PDF_CACHE_DIR / f"{cache_key_for(url)}.pdf"
+    if not cache_file.exists():
         try:
-            async for chunk in resp.aiter_bytes():
-                yield chunk
-        finally:
-            await resp.aclose()
+            resp = await client.get(target)
+        except Exception as exc:
             await client.aclose()
+            raise HTTPException(
+                status_code=502, detail=f"PDF injoignable : {type(exc).__name__}"
+            )
+        if resp.status_code >= 400:
+            await client.aclose()
+            raise HTTPException(status_code=502, detail="PDF indisponible.")
+        if resp.content[:5] != b"%PDF-":
+            await client.aclose()
+            raise HTTPException(
+                status_code=502, detail="Le fichier résolu n'est pas un PDF."
+            )
+        try:
+            _PDF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            tmp_file = cache_file.with_suffix(".tmp")
+            tmp_file.write_bytes(resp.content)
+            tmp_file.replace(cache_file)  # renommage atomique : jamais de fichier à moitié écrit
+        except OSError:
+            await client.aclose()
+            raise HTTPException(
+                status_code=502, detail="Cache PDF non inscriptible sur le serveur."
+            )
+        evict_cache_to_cap(_PDF_CACHE_DIR, _PDF_CACHE_CAP_BYTES, keep=cache_file)
 
-    return StreamingResponse(stream(), status_code=resp.status_code, headers=out_headers)
+    await client.aclose()
+    return FileResponse(
+        cache_file,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": "inline",
+            "Cache-Control": "public, max-age=3600",
+        },
+    )
 
 
 @app.get("/api/tables")
