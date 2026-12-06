@@ -91,6 +91,11 @@ _META_STOP = {"du", "de", "la", "le", "les", "des", "au", "aux", "sa", "spa", "s
               "and", "of", "ex", "et", "al", "groupe", "group", "bank", "maroc",
               "capital", "holding"}
 
+# Étape 69 : sigles boursiers usuels absents des noms affichés
+# (pas de « (ATW) » dans « ATTIJARIWAFA BANK », pas de « (IAM) »
+# dans « MAROC TELECOM ») — voir _build_company_index.
+_KNOWN_SIGLES = {"atw": "attijariwafa_bank", "iam": "maroc_telecom"}
+
 STOP = {"est", "les", "des", "une", "dans", "pour", "avec", "entre", "quel", "quelle",
         "quels", "quelles", "comment", "donner", "donne", "fait", "sont", "avoir",
         "leur", "vers", "depuis", "plus", "maroc", "lorsque", "compte", "rapport"}
@@ -251,6 +256,15 @@ def _build_company_index(meta_map: dict | None = None) -> dict[str, str]:
             w = _fold(word)
             if len(w) >= 4 and w not in _META_STOP:
                 _add(w, norm)
+    # Étape 69 : les sigles boursiers usuels que les noms
+    # affichés ne portent pas entre parenthèses — les
+    # utilisateurs les tapent (« et ATW ? », « IAM »). Ils ne
+    # s'appliquent que si la société existe dans les
+    # métadonnées, et le filtre d'ambiguïté ci-dessous les
+    # écarte s'ils désignent plusieurs sociétés.
+    for sigle, norm in _KNOWN_SIGLES.items():
+        if norm in seen:
+            _add(sigle, norm)
     # Ne garder que les alias sans ambiguïté (une seule société).
     return {a: next(iter(ns)) for a, ns in candidates.items() if len(ns) == 1}
 
@@ -416,13 +430,20 @@ def resolve_context(question, company, year, history):
     )
     asked = None
     written_metric = normalize_metric_name(question)
+    # L'indicateur du contexte : celui ÉCRIT dans la question
+    # d'abord, l'hérité ensuite. (Vu à la vérification sur
+    # données réelles : « et le résultat net ? » gardait
+    # l'ancien indicateur hérité — la réponse, elle, lisait le
+    # bon, mais le contexte exposé et la question régénérée
+    # portaient le faux.)
+    metric = written_metric or eff_metric
     complete = (
         _resolve_company(question, None) is not None
         and q_year is not None
         and written_metric is not None
     )
-    if not complete and eff_company and eff_metric and years and years[0]:
-        label = _METRIC_QUESTION_LABELS.get(eff_metric)
+    if not complete and eff_company and metric and years and years[0]:
+        label = _METRIC_QUESTION_LABELS.get(metric)
         name = _company_display_name(eff_company)
         if label and name:
             asked = f"Quel est le {label} de {name} en {years[0]} ?"
@@ -430,7 +451,7 @@ def resolve_context(question, company, year, history):
         "company": eff_company,
         "company_name": _company_display_name(eff_company),
         "year": str(years[0]) if years and years[0] else None,
-        "metric": eff_metric,
+        "metric": metric,
         "kind": kind,
         "asked_question": asked,
     }

@@ -37,6 +37,10 @@ _META = {
         "company": "Wafa Assurance", "company_normalized": "wafa_assurance",
         "sector": "Assurances", "year": "2025",
     },
+    "attijariwafa_bank_2024": {
+        "company": "ATTIJARIWAFA BANK", "company_normalized": "attijariwafa_bank",
+        "sector": "Banques", "year": "2024",
+    },
 }
 
 
@@ -146,3 +150,25 @@ def test_resolve_context_bug_scenario(monkeypatch):
         ctx["asked_question"]
         == "Quel est le chiffre d'affaires de Wafa Assurance en 2025 ?"
     )
+
+
+def test_written_metric_beats_inherited_metric(monkeypatch):
+    """« et le résultat net ? » : l'indicateur ÉCRIT remplace
+    l'hérité — dans le contexte exposé ET dans la question
+    régénérée. (Raté par la première version, attrapé par la
+    vérification sur les données réelles des 102 sociétés.)"""
+    _setup(monkeypatch)
+    ctx = chat.resolve_context("et le résultat net ?", None, None, HISTORY_COSUMAR)
+    assert ctx["metric"] == "net_income"
+    assert ctx["company"] == "cosumar"
+    assert ctx["year"] == "2024"
+    assert ctx["asked_question"] == "Quel est le résultat net de COSUMAR en 2024 ?"
+
+
+def test_known_sigle_atw_resolves(monkeypatch):
+    """« et ATW ? » : le sigle usuel d'Attijariwafa, absent du
+    nom affiché, résout quand même la société."""
+    _setup(monkeypatch)
+    ctx = chat.resolve_context("et ATW ?", "cosumar", "2025", HISTORY_COSUMAR)
+    assert ctx["company"] == "attijariwafa_bank"
+    assert ctx["year"] == "2024"
