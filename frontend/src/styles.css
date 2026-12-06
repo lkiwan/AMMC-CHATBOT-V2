@@ -2415,6 +2415,23 @@ input, textarea { font-family: var(--sans); }
     background: var(--surface);
   }
   .pdf-right { border-radius: 0; border: none; }
+  /* Étape Mobile : le pop du PDF, doux et propre — une seule
+     courbe pour tout le mouvement : le panneau glisse à
+     ~30 %, marque une pause, ressort, recommence une fois,
+     puis se cache. La classe est posée par App.jsx seulement
+     quand le PDF est déjà chargé et affiché. */
+  .pdf-right-wrap.peeking {
+    animation: pdf-pop-soft 3.6s cubic-bezier(.45,.02,.25,1) both;
+  }
+  @keyframes pdf-pop-soft {
+    0%   { transform: translateX(100%); }
+    20%  { transform: translateX(70%); }
+    32%  { transform: translateX(70%); }
+    50%  { transform: translateX(100%); }
+    68%  { transform: translateX(70%); }
+    80%  { transform: translateX(70%); }
+    100% { transform: translateX(100%); }
+  }
 
   /* ── Chat ── */
   .chat { border-radius: var(--radius-lg); }

@@ -8,7 +8,7 @@ const proxied = (url, page) => pdfUrl(url, page);
 const cleanLabel = (label) =>
   typeof label === "string" ? label.replace(/,\s*p\.?\s*\d+$/i, "") : "";
 
-export default function PdfViewer({ source, company, year, onClose }) {
+export default function PdfViewer({ source, company, year, onClose, onSourceReady }) {
   const [pdfs, setPdfs] = useState([]);
   const [current, setCurrent] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -108,6 +108,13 @@ export default function PdfViewer({ source, company, year, onClose }) {
           className="pdf-right-frame"
           src={proxied(current.url, current.page)}
           title="Document PDF"
+          onLoad={() => {
+            // Étape Mobile : « le PDF s'affiche » — c'est ce
+            // signal qui autorise le pop sur téléphone (avant,
+            // le panneau bougeait sur un PDF encore en train de
+            // charger, d'où l'effet sale).
+            if (current) onSourceReady?.(current);
+          }}
         />
       ) : (
         <div className="pdf-right-empty">

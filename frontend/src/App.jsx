@@ -8,7 +8,7 @@
 // connexion, Sidebar + ChatPanel + PdfViewer pour l'espace de
 // travail, AdminDashboard pour l'admin.
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { fetchHealth, fetchCompanies, fetchReports, trackEvent } from "./api.js";
 import Sidebar from "./components/Sidebar.jsx";
 import ChatPanel from "./components/ChatPanel.jsx";
@@ -91,33 +91,36 @@ function PrivateApp() {
   const [sizes, setSizes]         = useState(loadSizes);
   // Étape Mobile : le « pop » du PDF. Après une réponse qui
   // cite sa source, le panneau PDF entre à ~30 % depuis la
-  // droite (la forme montrée par Omar en capture), ressort,
-  // recommence une deuxième fois, puis se cache. Ce n'est
-  // PAS une ouverture : c'est un signal — l'utilisateur
-  // ouvre ensuite lui-même, par le glissement ou le bouton.
-  const [peek, setPeek] = useState(0);
+  // droite, ressort, recommence une deuxième fois, puis se
+  // cache (la forme montrée par Omar en capture). Deux
+  // règles d'Omar : l'animation est DOUCE (une seule courbe
+  // propre, voir .pdf-right-wrap.peeking dans styles.css),
+  // et elle ne démarre QUE lorsque le PDF s'affiche
+  // correctement — la visionneuse reste donc montée en
+  // arrière-plan dès qu'une source est chargée, son iframe
+  // signale « prêt » (onSourceReady), et le pop attend ce
+  // signal (abandon silencieux après 6 s : pas d'animation
+  // sur un PDF qui ne s'affiche pas).
   const [peeking, setPeeking] = useState(false);
-  const peekTimers = useRef([]);
-  const cancelPeek = useCallback(() => {
-    peekTimers.current.forEach(clearTimeout);
-    peekTimers.current = [];
-    setPeek(0);
-    setPeeking(false);
-  }, []);
-  const runPdfPeek = useCallback(() => {
+  const [peekPending, setPeekPending] = useState(false);
+  const [pdfReadyKey, setPdfReadyKey] = useState(null);
+  const sourceKey = activeSource
+    ? `${activeSource.url}#${activeSource.page || 1}`
+    : null;
+  const requestPdfPeek = useCallback(() => {
     if (!isMobile || pdfOpen) return;
-    cancelPeek();
-    setPeeking(true);
-    const plan = [
-      [60, 0.30], [1400, 0],
-      [1900, 0.30], [3250, 0],
-    ];
-    plan.forEach(([t, v]) =>
-      peekTimers.current.push(setTimeout(() => setPeek(v), t))
-    );
-    peekTimers.current.push(setTimeout(() => setPeeking(false), 3750));
-  }, [isMobile, pdfOpen, cancelPeek]);
-  useEffect(() => cancelPeek, [cancelPeek]);
+    setPeekPending(true);
+  }, [isMobile, pdfOpen]);
+  useEffect(() => {
+    if (!peekPending) return undefined;
+    if (!pdfOpen && pdfReadyKey && pdfReadyKey === sourceKey) {
+      setPeekPending(false);
+      setPeeking(true);
+      return undefined;
+    }
+    const t = setTimeout(() => setPeekPending(false), 6000);
+    return () => clearTimeout(t);
+  }, [peekPending, pdfReadyKey, sourceKey, pdfOpen]);
 
   // Only one side panel may be open at a time. On a phone the menu is a
   // full-screen drawer and the PDF is a full-screen overlay, so showing both
@@ -131,11 +134,12 @@ function PrivateApp() {
   }, [sidebarOpen, isMobile]);
 
   const togglePdf = useCallback(() => {
-    cancelPeek();
+    setPeeking(false);
+    setPeekPending(false);
     const next = !pdfOpen;
     setPdfOpen(next);
     if (next && isMobile) setSidebarOpen(false);
-  }, [pdfOpen, isMobile, cancelPeek]);
+  }, [pdfOpen, isMobile]);
 
   // Touch-only: swipe in from the left edge toggles the menu, from the right
   // edge toggles the PDF viewer. Swiping back the other way closes an open
@@ -156,7 +160,7 @@ function PrivateApp() {
   const menuOpenness =
     swipe.edge === "start" ? swipeProgress : sidebarOpen ? 1 : 0;
   const pdfOpenness =
-    swipe.edge === "end" ? swipeProgress : pdfOpen ? 1 : peek;
+    swipe.edge === "end" ? swipeProgress : pdfOpen ? 1 : 0;
 
   useEffect(() => {
     if (!auth) return;
@@ -172,8 +176,11 @@ function PrivateApp() {
   // Un glissement de l'utilisateur interrompt le pop :
   // son geste à lui passe avant l'animation.
   useEffect(() => {
-    if (swipe.edge) cancelPeek();
-  }, [swipe.edge, cancelPeek]);
+    if (swipe.edge) {
+      setPeeking(false);
+      setPeekPending(false);
+    }
+  }, [swipe.edge]);
 
   useEffect(() => {
     setActiveSource(null);
@@ -410,19 +417,28 @@ function PrivateApp() {
             pdfOpen={pdfOpen}
             onTogglePdf={togglePdf}
             isMobile={isMobile}
-            onPdfPeek={runPdfPeek}
+            onPdfPeek={requestPdfPeek}
           />
 
-          {(!isMobile || pdfOpen || peek > 0 || (swipe.edge === "end" && swipeProgress > 0)) && (
+          {/* Sur mobile, la visionneuse reste montée (hors
+              écran) dès qu'une source est chargée : son PDF se
+              charge en arrière-plan, et le pop n'a lieu que
+              lorsqu'il s'affiche correctement. */}
+          {(!isMobile || pdfOpen || peeking || activeSource || (swipe.edge === "end" && swipeProgress > 0)) && (
             <>
-              <Splitter
-                orientation="vertical"
-                onResize={(d) =>
-                  setSizes((s) => ({ ...s, pdf: clamp(s.pdf - d, 280, 980) }))
-                }
-              />
+              {!isMobile && (
+                <Splitter
+                  orientation="vertical"
+                  onResize={(d) =>
+                    setSizes((s) => ({ ...s, pdf: clamp(s.pdf - d, 280, 980) }))
+                  }
+                />
+              )}
               <div
-                className="pdf-right-wrap"
+                className={`pdf-right-wrap${peeking ? " peeking" : ""}`}
+                onAnimationEnd={(e) => {
+                  if (e.animationName === "pdf-pop-soft") setPeeking(false);
+                }}
                 style={{
                   width: isMobile ? "100%" : sizes.pdf,
                   // slide in from the right as the finger drags left, and back
@@ -430,14 +446,18 @@ function PrivateApp() {
                   transform:
                     isMobile ? `translateX(${(1 - pdfOpenness) * 100}%)` : undefined,
                   transition:
-                    swipe.edge === "end"
+                    swipe.edge === "end" || peeking
                       ? "none"
-                      : peeking
-                        ? "transform .45s cubic-bezier(.22,1,.36,1)"
-                        : "transform .25s cubic-bezier(.22,1,.36,1)",
+                      : "transform .25s cubic-bezier(.22,1,.36,1)",
                   // Pendant le pop, le panneau ne prend pas les
                   // touchers : c'est un signal, pas un écran.
                   pointerEvents: peeking && !pdfOpen ? "none" : undefined,
+                  // Fermée et au repos sur mobile, la visionneuse
+                  // montée en arrière-plan reste invisible.
+                  visibility:
+                    isMobile && !pdfOpen && !peeking && swipe.edge !== "end"
+                      ? "hidden"
+                      : "visible",
                 }}
               >
                 <PdfViewer
@@ -445,6 +465,9 @@ function PrivateApp() {
                   company={activeCompany}
                   year={activeYear}
                   onClose={() => setPdfOpen(false)}
+                  onSourceReady={(doc) =>
+                    setPdfReadyKey(`${doc.url}#${doc.page || 1}`)
+                  }
                 />
               </div>
             </>
