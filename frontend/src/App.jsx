@@ -8,7 +8,7 @@
 // connexion, Sidebar + ChatPanel + PdfViewer pour l'espace de
 // travail, AdminDashboard pour l'admin.
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { fetchHealth, fetchCompanies, fetchReports, trackEvent } from "./api.js";
 import Sidebar from "./components/Sidebar.jsx";
 import ChatPanel from "./components/ChatPanel.jsx";
@@ -89,12 +89,35 @@ function PrivateApp() {
   const [pdfOpen, setPdfOpen]             = useState(() => !window.matchMedia("(max-width: 860px)").matches);
   const [activeSource, setActiveSource]   = useState(null);
   const [sizes, setSizes]         = useState(loadSizes);
-  // Étape Mobile : l'onglet « PDF » qui enseigne le geste du
-  // bord droit. Il sort deux fois puis se cache, une seule
-  // fois par session — le drapeau vit dans sessionStorage.
-  const [pdfHintSeen, setPdfHintSeen] = useState(() => {
-    try { return !!sessionStorage.getItem("ae-pdf-hint"); } catch { return false; }
-  });
+  // Étape Mobile : le « pop » du PDF. Après une réponse qui
+  // cite sa source, le panneau PDF entre à ~30 % depuis la
+  // droite (la forme montrée par Omar en capture), ressort,
+  // recommence une deuxième fois, puis se cache. Ce n'est
+  // PAS une ouverture : c'est un signal — l'utilisateur
+  // ouvre ensuite lui-même, par le glissement ou le bouton.
+  const [peek, setPeek] = useState(0);
+  const [peeking, setPeeking] = useState(false);
+  const peekTimers = useRef([]);
+  const cancelPeek = useCallback(() => {
+    peekTimers.current.forEach(clearTimeout);
+    peekTimers.current = [];
+    setPeek(0);
+    setPeeking(false);
+  }, []);
+  const runPdfPeek = useCallback(() => {
+    if (!isMobile || pdfOpen) return;
+    cancelPeek();
+    setPeeking(true);
+    const plan = [
+      [60, 0.30], [1400, 0],
+      [1900, 0.30], [3250, 0],
+    ];
+    plan.forEach(([t, v]) =>
+      peekTimers.current.push(setTimeout(() => setPeek(v), t))
+    );
+    peekTimers.current.push(setTimeout(() => setPeeking(false), 3750));
+  }, [isMobile, pdfOpen, cancelPeek]);
+  useEffect(() => cancelPeek, [cancelPeek]);
 
   // Only one side panel may be open at a time. On a phone the menu is a
   // full-screen drawer and the PDF is a full-screen overlay, so showing both
@@ -108,10 +131,11 @@ function PrivateApp() {
   }, [sidebarOpen, isMobile]);
 
   const togglePdf = useCallback(() => {
+    cancelPeek();
     const next = !pdfOpen;
     setPdfOpen(next);
     if (next && isMobile) setSidebarOpen(false);
-  }, [pdfOpen, isMobile]);
+  }, [pdfOpen, isMobile, cancelPeek]);
 
   // Touch-only: swipe in from the left edge toggles the menu, from the right
   // edge toggles the PDF viewer. Swiping back the other way closes an open
@@ -132,7 +156,7 @@ function PrivateApp() {
   const menuOpenness =
     swipe.edge === "start" ? swipeProgress : sidebarOpen ? 1 : 0;
   const pdfOpenness =
-    swipe.edge === "end" ? swipeProgress : pdfOpen ? 1 : 0;
+    swipe.edge === "end" ? swipeProgress : pdfOpen ? 1 : peek;
 
   useEffect(() => {
     if (!auth) return;
@@ -145,17 +169,11 @@ function PrivateApp() {
     try { localStorage.setItem(LS_KEY, JSON.stringify(sizes)); } catch {}
   }, [sizes]);
 
-  // L'onglet d'enseignement se retire dès que son animation
-  // est terminée (0,7 s d'attente + 2,6 s d'animation) et ne
-  // revient plus de la session.
+  // Un glissement de l'utilisateur interrompt le pop :
+  // son geste à lui passe avant l'animation.
   useEffect(() => {
-    if (!isMobile || !auth || pdfHintSeen) return undefined;
-    const t = setTimeout(() => {
-      try { sessionStorage.setItem("ae-pdf-hint", "1"); } catch {}
-      setPdfHintSeen(true);
-    }, 3600);
-    return () => clearTimeout(t);
-  }, [isMobile, auth, pdfHintSeen]);
+    if (swipe.edge) cancelPeek();
+  }, [swipe.edge, cancelPeek]);
 
   useEffect(() => {
     setActiveSource(null);
@@ -234,14 +252,6 @@ function PrivateApp() {
       )}
       {isMobile && !pdfOpen && (
         <span className="edge-hint edge-hint-right" aria-hidden="true" />
-      )}
-      {/* Étape Mobile : l'onglet qui enseigne le geste PDF —
-          il sort du bord droit deux fois, puis se cache. */}
-      {isMobile && !adminView && !pdfOpen && !pdfHintSeen && (
-        <span className="pdf-swipe-tab" aria-hidden="true">
-          <span className="pdf-swipe-tab-arrow">‹</span>
-          <span className="pdf-swipe-tab-label">PDF</span>
-        </span>
       )}
 
       {/* ── Topbar ── */}
@@ -400,9 +410,10 @@ function PrivateApp() {
             pdfOpen={pdfOpen}
             onTogglePdf={togglePdf}
             isMobile={isMobile}
+            onPdfPeek={runPdfPeek}
           />
 
-          {(!isMobile || pdfOpen || (swipe.edge === "end" && swipeProgress > 0)) && (
+          {(!isMobile || pdfOpen || peek > 0 || (swipe.edge === "end" && swipeProgress > 0)) && (
             <>
               <Splitter
                 orientation="vertical"
@@ -419,7 +430,14 @@ function PrivateApp() {
                   transform:
                     isMobile ? `translateX(${(1 - pdfOpenness) * 100}%)` : undefined,
                   transition:
-                    swipe.edge === "end" ? "none" : "transform .25s cubic-bezier(.22,1,.36,1)",
+                    swipe.edge === "end"
+                      ? "none"
+                      : peeking
+                        ? "transform .45s cubic-bezier(.22,1,.36,1)"
+                        : "transform .25s cubic-bezier(.22,1,.36,1)",
+                  // Pendant le pop, le panneau ne prend pas les
+                  // touchers : c'est un signal, pas un écran.
+                  pointerEvents: peeking && !pdfOpen ? "none" : undefined,
                 }}
               >
                 <PdfViewer

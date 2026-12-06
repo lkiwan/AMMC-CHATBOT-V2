@@ -196,7 +196,7 @@ function loadHistory() {
   }
 }
 
-export default function ChatPanel({ company, companyName, year, sector, onOpenSource, isDemo, userToken = "", pdfOpen, onTogglePdf, isMobile = false }) {
+export default function ChatPanel({ company, companyName, year, sector, onOpenSource, isDemo, userToken = "", pdfOpen, onTogglePdf, isMobile = false, onPdfPeek }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -504,6 +504,10 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
             if (cited?.url) {
               onOpenSource(cited);
               if (!isMobile && !pdfOpen) onTogglePdf?.();
+              // Sur téléphone : le « pop » — le panneau PDF
+              // entre à ~30 % depuis la droite deux fois puis
+              // se cache (forme montrée par Omar en capture).
+              if (isMobile) onPdfPeek?.();
             }
             // Étape Conversations : la conversation en cours est
             // MISE À JOUR avec le fil complet — pas une nouvelle
