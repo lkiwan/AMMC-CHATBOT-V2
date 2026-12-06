@@ -73,6 +73,7 @@ from extraction.build_index import (build_index, find_pdfs, iter_reports,
                                     load_registry, load_scraper_meta)
 from api.chat import answer, answer_stream_tokens, invalidate, load_store
 from api.suggest import suggest_questions
+from api.pdf_resolver import extract_pdf_file_url, is_pdf_file_url
 from config import (API_TOKEN, CHUNKS_DIR, CORS_ORIGINS, LLM_MODEL, PDFS_DIR,
                     RATE_LIMIT_PER_MIN, RAW_DIR, WATCH_ENABLED)
 from extraction.extract import sanitize_stem
@@ -684,6 +685,12 @@ def pdfs():
     return out
 
 
+# Étape 57 — mémoire des résolutions page AMMC → fichier PDF.
+# Résoudre une page prend un aller-retour chez l'AMMC ; le résultat ne
+# change pas, donc on le garde pour la vie du serveur.
+_PDF_FILE_CACHE: dict[str, str] = {}
+
+
 @app.get("/api/pdf")
 async def pdf_proxy(request: Request):
     """Proxy un PDF AMMC pour l'afficher dans la visionneuse integree.
@@ -691,6 +698,12 @@ async def pdf_proxy(request: Request):
     Le serveur source envoie `X-Frame-Options: SAMEORIGIN`, donc on ne peut pas
     l'encadrer directement depuis le navigateur : on transit par notre backend
     (meme origine) en retirant l'entete bloquant et en relayant le Range.
+
+    Étape 57 — l'adresse reçue vise la PAGE du document chez l'AMMC,
+    pas le fichier : on lit d'abord la page et on y cherche le lien
+    « Pièce jointe » (api/pdf_resolver.py), puis on sert le vrai
+    fichier. Avant ce correctif, la page HTML partait avec l'étiquette
+    « application/pdf » et la visionneuse restait blanche.
     """
     url = request.query_params.get("url", "")
     if not url.startswith(("http://", "https://")):
@@ -711,8 +724,48 @@ async def pdf_proxy(request: Request):
         timeout=httpx.Timeout(300.0, connect=20.0),
         headers={"User-Agent": "Mozilla/5.0 (compatible; AMMC-Chatbot/1.0)"},
     )
+
+    # Étape 57 — résoudre la page vers son fichier, si besoin.
+    target = url
+    if not is_pdf_file_url(url):
+        target = _PDF_FILE_CACHE.get(url)
+        if target is None:
+            try:
+                page = await client.get(url)
+            except Exception as exc:
+                await client.aclose()
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Page AMMC injoignable : {type(exc).__name__}",
+                )
+            if page.status_code >= 400:
+                await client.aclose()
+                raise HTTPException(status_code=502, detail="Page AMMC indisponible.")
+            content_type = page.headers.get("content-type", "")
+            if "application/pdf" in content_type or page.content[:5] == b"%PDF-":
+                # La page redirigeait directement vers le fichier.
+                target = str(page.url)
+            else:
+                target = extract_pdf_file_url(page.text, url)
+            if not target:
+                await client.aclose()
+                raise HTTPException(
+                    status_code=502,
+                    detail="Aucun fichier PDF trouvé sur la page AMMC.",
+                )
+            try:
+                target_host = (target.split("/")[2] or "").split(":")[0].lower()
+            except Exception:
+                target_host = ""
+            if not target_host.endswith("ammc.ma"):
+                await client.aclose()
+                raise HTTPException(
+                    status_code=502, detail="Fichier PDF hors domaine AMMC."
+                )
+            _PDF_FILE_CACHE[url] = target
+
     try:
-        resp = await client.send(client.build_request("GET", url, headers=headers), stream=True)
+        resp = await client.send(client.build_request("GET", target, headers=headers), stream=True)
     except Exception as exc:
         await client.aclose()
         raise HTTPException(status_code=502, detail=f"PDF injoignable : {type(exc).__name__}")
