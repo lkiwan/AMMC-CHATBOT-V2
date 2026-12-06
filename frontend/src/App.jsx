@@ -8,7 +8,7 @@
 // connexion, Sidebar + ChatPanel + PdfViewer pour l'espace de
 // travail, AdminDashboard pour l'admin.
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { fetchHealth, fetchCompanies, fetchReports, trackEvent } from "./api.js";
 import Sidebar from "./components/Sidebar.jsx";
 import ChatPanel from "./components/ChatPanel.jsx";
@@ -121,6 +121,35 @@ function PrivateApp() {
     const t = setTimeout(() => setPeekPending(false), 6000);
     return () => clearTimeout(t);
   }, [peekPending, pdfReadyKey, sourceKey, pdfOpen]);
+
+  // Étape 61 — le geste « retour » du téléphone doit fermer le
+  // panneau PDF et revenir au CHAT, pas quitter l'app vers la page
+  // d'accueil. Principe : quand le panneau s'ouvre (téléphone
+  // seulement), on pose une entrée d'historique à nous ; le geste
+  // retour la consomme (popstate) et on ferme le panneau au lieu de
+  // naviguer. Si le panneau se ferme autrement (bouton Fermer,
+  // glissement), on retire notre entrée en silence.
+  const pdfTrap = useRef(false);
+  useEffect(() => {
+    if (isMobile && pdfOpen && !pdfTrap.current) {
+      window.history.pushState({ aePdfPanel: true }, "");
+      pdfTrap.current = true;
+    } else if ((!pdfOpen || !isMobile) && pdfTrap.current) {
+      pdfTrap.current = false;
+      window.history.back();
+    }
+  }, [pdfOpen, isMobile]);
+  useEffect(() => {
+    const onPopState = () => {
+      if (!pdfTrap.current) return;
+      pdfTrap.current = false;
+      setPeeking(false);
+      setPeekPending(false);
+      setPdfOpen(false);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   // Only one side panel may be open at a time. On a phone the menu is a
   // full-screen drawer and the PDF is a full-screen overlay, so showing both
