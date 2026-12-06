@@ -237,6 +237,11 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
   const suggestions = buildExamples(companyName || "COSUMAR", year || 2021, isBank);
   // L'exemple du placeholder : la touche Tab le dépose dans la case.
   const exampleQuestion = `Quel est le résultat net de ${companyName || "COSUMAR"} en ${year || 2021} ?`;
+  // Étape Mobile : la case se dimensionne aussi au repos.
+  // Avant, grow() ne courait qu'à la frappe : sur téléphone,
+  // l'exemple du placeholder se renvoie sur deux lignes et la
+  // seconde était coupée en bas de la case (vu en capture).
+  useEffect(() => { grow(); }, [exampleQuestion]);
 
   // Persist history to localStorage whenever it changes
   useEffect(() => {
@@ -960,7 +965,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
             </p>
           )}
           {!isDemo && !isUser && (
-            <p className="chat-hint">Entrée pour envoyer · Maj+Entrée pour nouvelle ligne · Tab pour insérer l'exemple</p>
+            <p className="chat-hint">Entrée pour envoyer · Maj+Entrée pour nouvelle ligne<span className="hint-desktop-only"> · Tab pour insérer l'exemple</span></p>
           )}
         </>
       )}

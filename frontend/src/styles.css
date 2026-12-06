@@ -2448,6 +2448,25 @@ input, textarea { font-family: var(--sans); }
   .chat-history-row-meta { font-size: 12px; }
   .chat-hint { font-size: 12px; }
   .suggest-title { font-size: 12px; }
+  /* Étape Mobile — la structure de l'accueil et de la case
+     (capture d'Omar : « no structure ») : les exemples
+     deviennent une vraie liste — une ligne par exemple,
+     l'étiquette au-dessus, le texte à gauche — au lieu de
+     pastilles centrées qui flottent ; la touche « Tab »
+     affichée dans la case n'existe pas sur un clavier de
+     téléphone (ni sa mention dans l'astuce) ; et la case
+     garde la hauteur de ses deux lignes d'exemple, qui
+     n'est plus coupée. */
+  .suggestions { flex-direction: column; align-items: stretch; gap: 8px; }
+  .suggestions .chip { text-align: left; }
+  .chip-tag {
+    display: block; margin: 0 0 2px;
+    font-size: 11px; letter-spacing: .04em; text-transform: uppercase;
+  }
+  .tab-key { display: none; }
+  .chat-composer textarea.has-tab-hint { padding-right: 14px; }
+  .chat-composer textarea { min-height: 68px; }
+  .hint-desktop-only { display: none; }
   .chat-composer { padding: 9px 10px 8px; }
   .chat-composer textarea { font-size: 16px; }
   .chat-hint { padding: 5px 12px 10px; }
