@@ -2,8 +2,11 @@
 
 ﻿import { useCallback, useEffect, useRef, useState } from "react";
 
-const EDGE = 30;          // px from the physical screen edge that arms a swipe
-const COMMIT = 0.35;      // fraction of travel that counts as a completed swipe
+const EDGE = 44;          // px from the physical screen edge that arms a swipe
+                          // (Étape Mobile : élargi de 30 à 44 — les utilisateurs
+                          // commencent leur glissement un peu à l'intérieur de
+                          // l'écran, et à 30 px le geste ne s'armait pas)
+const COMMIT = 0.30;      // fraction of travel that counts as a completed swipe
 const MAX_SHIFT = 0.85;   // travel is damped so the panel never feels rubbery
 const SLOP = 10;          // px of movement before we decide this is a swipe
 
