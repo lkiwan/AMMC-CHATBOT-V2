@@ -196,7 +196,7 @@ function loadHistory() {
   }
 }
 
-export default function ChatPanel({ company, companyName, year, sector, onOpenSource, isDemo, userToken = "", pdfOpen, onTogglePdf, isMobile = false, onPdfSignal }) {
+export default function ChatPanel({ company, companyName, year, sector, onOpenSource, isDemo, userToken = "", pdfOpen, onTogglePdf, isMobile = false }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -493,20 +493,17 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
             // Ouverture automatique UNIQUEMENT si la réponse cite
             // vraiment cette source : sans citation, on ne déplace
             // pas le PDF (il pourrait montrer une autre société).
+            // Étape Mobile : sur téléphone, même avec citation, le
+            // PDF ne s'ouvre PLUS tout seul (plainte d'Omar : il
+            // surgissait après chaque réponse et cachait le
+            // texte). La source citée est chargée dans la
+            // visionneuse et coloriée sous la réponse ;
+            // l'utilisateur ouvre le PDF lui-même — glissement
+            // du bord droit vers le centre, ou bouton PDF. Sur
+            // bureau, la vue côte à côte garde l'automatique.
             if (cited?.url) {
               onOpenSource(cited);
-              if (!pdfOpen) onTogglePdf?.();
-              if (isMobile) onPdfSignal?.();
-            } else if (isMobile && sources?.[0]?.url) {
-              // Étape Mobile : sur téléphone, l'écran demandé par
-              // Omar — la réponse s'affiche, puis le PDF complet
-              // surgit du côté et le bouton PDF s'allume comme un
-              // signal. Sans citation précise, on ouvre la
-              // première source DE CETTE réponse : elle parle
-              // forcément de la bonne société.
-              onOpenSource(sources[0]);
-              if (!pdfOpen) onTogglePdf?.();
-              onPdfSignal?.();
+              if (!isMobile && !pdfOpen) onTogglePdf?.();
             }
             // Étape Conversations : la conversation en cours est
             // MISE À JOUR avec le fil complet — pas une nouvelle

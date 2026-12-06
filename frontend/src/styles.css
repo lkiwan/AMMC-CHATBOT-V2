@@ -923,20 +923,6 @@ input, textarea { font-family: var(--sans); }
   color: var(--accent); border-color: var(--accent);
   background: var(--accent-soft);
 }
-/* Étape Mobile : le bouton PDF « s'allume comme un signal »
-   quand le PDF surgit sur le téléphone — quatre pulsations
-   lumineuses, puis retour au repos (App.jsx retire la classe
-   après 3,8 s, ou dès que le bouton est touché). */
-.btn-pdf-toggle.signal {
-  animation: pdf-btn-signal .9s ease-in-out 4;
-}
-@keyframes pdf-btn-signal {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(37,99,235,0); }
-  50% {
-    box-shadow: 0 0 0 7px rgba(37,99,235,.30);
-    background: var(--accent); color: #fff; border-color: var(--accent);
-  }
-}
 
 /* PDF picker */
 .pdf-picker { position: relative; }
@@ -2668,6 +2654,35 @@ input, textarea { font-family: var(--sans); }
   .edge-hint-right {
     right: 0;
     background: linear-gradient(to left, rgba(11,20,36,.32), transparent);
+  }
+  /* Étape Mobile : l'onglet « PDF » qui enseigne le geste —
+     il sort du bord droit, rentre, ressort une deuxième
+     fois, puis se cache. App.jsx le retire du DOM quand
+     l'animation est finie (une fois par session). */
+  .pdf-swipe-tab {
+    position: fixed; right: 0; top: 22%;
+    z-index: 96; pointer-events: none;
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    background: var(--ink); color: #fff;
+    padding: 9px 6px 11px 8px;
+    border-radius: 9px 0 0 9px;
+    box-shadow: -2px 2px 10px rgba(2,6,16,.35);
+    transform: translateX(110%);
+    animation: pdf-tab-peek 2.6s ease .7s 1 forwards;
+  }
+  .pdf-swipe-tab-arrow { font-size: 15px; font-weight: 700; line-height: 1; }
+  .pdf-swipe-tab-label {
+    font: 700 10px var(--sans); letter-spacing: .1em;
+    writing-mode: vertical-rl;
+  }
+  @keyframes pdf-tab-peek {
+    0%   { transform: translateX(110%); }
+    14%  { transform: translateX(0); }
+    32%  { transform: translateX(0); }
+    46%  { transform: translateX(110%); }
+    60%  { transform: translateX(0); }
+    78%  { transform: translateX(0); }
+    100% { transform: translateX(110%); }
   }
   .app { touch-action: pan-y; }
 

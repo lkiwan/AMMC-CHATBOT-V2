@@ -8,7 +8,7 @@
 // connexion, Sidebar + ChatPanel + PdfViewer pour l'espace de
 // travail, AdminDashboard pour l'admin.
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { fetchHealth, fetchCompanies, fetchReports, trackEvent } from "./api.js";
 import Sidebar from "./components/Sidebar.jsx";
 import ChatPanel from "./components/ChatPanel.jsx";
@@ -89,17 +89,12 @@ function PrivateApp() {
   const [pdfOpen, setPdfOpen]             = useState(() => !window.matchMedia("(max-width: 860px)").matches);
   const [activeSource, setActiveSource]   = useState(null);
   const [sizes, setSizes]         = useState(loadSizes);
-  // Étape Mobile : le bouton PDF « s'allume comme un signal »
-  // quand le PDF surgit sur le téléphone après une réponse —
-  // quelques pulsations pour attirer l'œil, puis il redevient
-  // normal. Déclenché par ChatPanel (onPdfSignal).
-  const [pdfSignal, setPdfSignal] = useState(false);
-  const pdfSignalTimer = useRef(null);
-  const signalPdf = useCallback(() => {
-    setPdfSignal(true);
-    if (pdfSignalTimer.current) clearTimeout(pdfSignalTimer.current);
-    pdfSignalTimer.current = setTimeout(() => setPdfSignal(false), 3800);
-  }, []);
+  // Étape Mobile : l'onglet « PDF » qui enseigne le geste du
+  // bord droit. Il sort deux fois puis se cache, une seule
+  // fois par session — le drapeau vit dans sessionStorage.
+  const [pdfHintSeen, setPdfHintSeen] = useState(() => {
+    try { return !!sessionStorage.getItem("ae-pdf-hint"); } catch { return false; }
+  });
 
   // Only one side panel may be open at a time. On a phone the menu is a
   // full-screen drawer and the PDF is a full-screen overlay, so showing both
@@ -115,8 +110,6 @@ function PrivateApp() {
   const togglePdf = useCallback(() => {
     const next = !pdfOpen;
     setPdfOpen(next);
-    setPdfSignal(false);
-    if (pdfSignalTimer.current) clearTimeout(pdfSignalTimer.current);
     if (next && isMobile) setSidebarOpen(false);
   }, [pdfOpen, isMobile]);
 
@@ -151,6 +144,18 @@ function PrivateApp() {
   useEffect(() => {
     try { localStorage.setItem(LS_KEY, JSON.stringify(sizes)); } catch {}
   }, [sizes]);
+
+  // L'onglet d'enseignement se retire dès que son animation
+  // est terminée (0,7 s d'attente + 2,6 s d'animation) et ne
+  // revient plus de la session.
+  useEffect(() => {
+    if (!isMobile || !auth || pdfHintSeen) return undefined;
+    const t = setTimeout(() => {
+      try { sessionStorage.setItem("ae-pdf-hint", "1"); } catch {}
+      setPdfHintSeen(true);
+    }, 3600);
+    return () => clearTimeout(t);
+  }, [isMobile, auth, pdfHintSeen]);
 
   useEffect(() => {
     setActiveSource(null);
@@ -230,6 +235,14 @@ function PrivateApp() {
       {isMobile && !pdfOpen && (
         <span className="edge-hint edge-hint-right" aria-hidden="true" />
       )}
+      {/* Étape Mobile : l'onglet qui enseigne le geste PDF —
+          il sort du bord droit deux fois, puis se cache. */}
+      {isMobile && !adminView && !pdfOpen && !pdfHintSeen && (
+        <span className="pdf-swipe-tab" aria-hidden="true">
+          <span className="pdf-swipe-tab-arrow">‹</span>
+          <span className="pdf-swipe-tab-label">PDF</span>
+        </span>
+      )}
 
       {/* ── Topbar ── */}
       <header className="topbar">
@@ -267,7 +280,7 @@ function PrivateApp() {
             </div>
           )}
           <button
-            className={`btn-pdf-toggle ${pdfOpen ? "active" : ""} ${pdfSignal ? "signal" : ""}`}
+            className={`btn-pdf-toggle ${pdfOpen ? "active" : ""}`}
             onClick={() => togglePdf()}
             aria-pressed={pdfOpen}
             title="Show / hide PDF viewer"
@@ -387,7 +400,6 @@ function PrivateApp() {
             pdfOpen={pdfOpen}
             onTogglePdf={togglePdf}
             isMobile={isMobile}
-            onPdfSignal={signalPdf}
           />
 
           {(!isMobile || pdfOpen || (swipe.edge === "end" && swipeProgress > 0)) && (
