@@ -2957,3 +2957,10 @@ input, textarea { font-family: var(--sans); }
   .j-btn { text-align: center; }
   .j-lede { font-size: 16px; }
 }
+
+/* ── Étape 62c — l'app installée sur l'écran d'accueil ──────────
+   En mode « standalone » (icône sur l'écran d'accueil), le haut
+   de la page publique doit rester sous la barre d'état : on
+   réserve la zone sûre du haut sur tout le site public, comme la
+   barre de l'app le fait déjà de son côté. */
+.pub { padding-top: env(safe-area-inset-top, 0px); }

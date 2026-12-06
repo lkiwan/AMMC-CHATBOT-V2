@@ -175,22 +175,40 @@ function PrivateApp() {
   // edge toggles the PDF viewer. Swiping back the other way closes an open
   // panel. Progress is "openness" 0 -> 1 so the panels track the finger in
   // both directions instead of snapping.
+  // Étape 63 : quand le PDF est ouvert, le bord GAUCHE lui appartient.
+  // Le glissement depuis la gauche vers le milieu est le geste « retour »
+  // d'iOS : il doit FERMER le PDF (la page suit le doigt et révèle le
+  // chat), pas ouvrir le menu par-dessus. On prête donc le bord gauche
+  // au PDF : le crochet croit ouvrir un panneau fermé, et la progression
+  // est lue à l'envers pour le panneau PDF.
+  const pdfOwnsLeftEdge = isMobile && pdfOpen;
   const swipe = useEdgeSwipe({
     enabled: isMobile && !adminView && !!auth,
-    startOpen: sidebarOpen,
+    startOpen: pdfOwnsLeftEdge ? false : sidebarOpen,
     endOpen: pdfOpen,
     width: isMobile ? window.innerWidth * 0.82 : 0,
-    onToggleStart: toggleSidebar,
+    onToggleStart: pdfOwnsLeftEdge ? togglePdf : toggleSidebar,
     onToggleEnd: togglePdf,
   });
   const swipeProgress = swipe.progress;
 
   // "Openness" for each panel: the live drag while a swipe is in flight,
   // otherwise the committed open/closed state.
-  const menuOpenness =
-    swipe.edge === "start" ? swipeProgress : sidebarOpen ? 1 : 0;
+  const menuOpenness = pdfOwnsLeftEdge
+    ? 0
+    : swipe.edge === "start"
+      ? swipeProgress
+      : sidebarOpen
+        ? 1
+        : 0;
   const pdfOpenness =
-    swipe.edge === "end" ? swipeProgress : pdfOpen ? 1 : 0;
+    swipe.edge === "end"
+      ? swipeProgress
+      : swipe.edge === "start" && pdfOwnsLeftEdge
+        ? 1 - swipeProgress
+        : pdfOpen
+          ? 1
+          : 0;
 
   useEffect(() => {
     if (!auth) return;
