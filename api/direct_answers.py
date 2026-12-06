@@ -217,20 +217,37 @@ _DIVERGENCE = 20.0
 
 
 def _company_scale_mad(db, company: Company, year: int) -> float | None:
-    """L'échelle de la société pour une année, en MAD : son
-    total de bilan (à défaut son chiffre d'affaires ou son
-    PNB), choisi au brut dans la base. None si rien de tout
-    cela n'est connu — l'arbitrage dégrade alors en ⚠."""
+    """L'échelle de la société, en MAD : la MÉDIANE, sur
+    toutes les années disponibles, du total de bilan choisi
+    au brut (à défaut le chiffre d'affaires, à défaut le
+    PNB). None si aucun de ces indicateurs n'est connu —
+    l'arbitrage dégrade alors en ⚠.
+
+    Étape 56 : avant, l'ancre était la valeur de l'année
+    demandée. Le cas qui l'a cassée (COSUMAR, total de
+    l'actif 2021, vérifié en direct) : la ligne choisie
+    pour 2021 — 12 155,3 libellée « MAD », confiance 1,00,
+    alors que le nombre est en millions — ÉTAIT la ligne
+    empoisonnée. L'ancre valait donc 12 mille MAD ; la
+    fausse ligne comme la vraie (12 155,3 MMAD) passaient
+    le seuil de plausibilité, l'arbitrage se jugeait
+    lui-même, et la présentation a servi « Total de
+    l'actif : 0,0 ». La médiane des années résiste à une
+    année empoisonnée : l'échelle d'une société ne saute
+    pas d'un facteur 1 000 d'une année à l'autre. Le
+    paramètre `year` est conservé pour les appelants ; il
+    ne sert plus à choisir la valeur."""
+    import statistics
+
     for anchor_metric in _SCALE_ANCHOR_METRICS:
         rows = _raw_best_rows(db, company, anchor_metric)
-        if not rows:
-            continue
-        row = rows.get(year)
-        if row is None:
-            row = rows[min(rows, key=lambda y: abs(y - year))]
-        mad = _to_mad(row.value, row.unit)
-        if mad:
-            return mad
+        mads = [
+            mad
+            for mad in (_to_mad(r.value, r.unit) for r in rows.values())
+            if mad
+        ]
+        if mads:
+            return statistics.median(mads)
     return None
 
 
