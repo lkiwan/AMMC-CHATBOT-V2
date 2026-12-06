@@ -146,6 +146,40 @@ def _is_statement_page(page_text: str) -> bool:
     return "bilan" in _fold(page_text[:300])
 
 
+# Étape 51 : les pages de VENTILATION (par pôle, par secteur…)
+# décomposent les mêmes indicateurs par activité — elles ne
+# sont JAMAIS la source d'un total. Cas réel (Attijariwafa
+# RFA 2024, p.108) : la section « 4. INFORMATION PAR PÔLE
+# D'ACTIVITÉS » y imprime un « COMPTE DE RÉSULTAT » par pôle ;
+# la lecture de secours y a pris la première colonne (le pôle
+# Banque au Maroc, tronquée à « 599 ») pour le résultat net
+# de la banque — un faux chiffre servi ensuite avec une
+# confiance de 1,00. La porte des titres d'états laissait
+# passer la page (« compte de resultat » y figure) : on
+# exclut donc explicitement les pages de ventilation des
+# lectures de secours. Le total existe toujours dans le vrai
+# état du même rapport ; s'abstenir ici ne perd rien.
+_BREAKDOWN_PAGE_MARKERS = (
+    "information par pole",
+    "informations par pole",
+    "par pole d activite",
+    "information sectorielle",
+    "informations sectorielles",
+    "par secteur d activite",
+    "ventilation par pole",
+    "ventilation par secteur",
+)
+
+
+def _is_breakdown_page(page_text: str) -> bool:
+    """La page ventile-t-elle les chiffres par pôle ou par
+    secteur ? (voir le commentaire ci-dessus)"""
+    if not page_text:
+        return False
+    folded = _fold(page_text)
+    return any(marker in folded for marker in _BREAKDOWN_PAGE_MARKERS)
+
+
 def _is_spread_page(page) -> bool:
     """Étape 48 : la page est-elle une DOUBLE PAGE (deux pages
     A4 côte à côte dans une seule page PDF, format A3
@@ -405,7 +439,8 @@ class FinancialExtractor:
         results = self._metrics_from_tables(
             tables, page_idx, page_text, context_unit, "table")
         if not results and _is_statement_page(page_text) \
-                and not _is_spread_page(page):
+                and not _is_spread_page(page) \
+                and not _is_breakdown_page(page_text):
             # Étape 45 : la page n'a donné AUCUN indicateur avec
             # la stratégie « lignes » — cas réel : le compte de
             # résultat consolidé IFRS de COSUMAR 2022 (p.88), sans

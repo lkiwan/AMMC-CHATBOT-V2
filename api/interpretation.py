@@ -41,6 +41,19 @@ _EVAL_MARKERS = (
     "est ce une bonne", "positif ou negatif", "qu en penses tu",
     "good result", "is it a good", "bonne annee", "mauvaise annee",
     "est ce bien", "est ce bon", "est ce mauvais",
+    # Étape 51 : la famille « croissance / évolution ». Cas réel
+    # (vérification en direct du 6 décembre 2026) : « Le chiffre
+    # d'affaires de COSUMAR en 2022 est-il en bonne croissance ? »
+    # ne contenait AUCUN marqueur — la couche ne se réveillait
+    # pas, la question tombait dans la réponse-chiffre simple,
+    # sans verdict et sans repère secteur. Une question
+    # d'évolution EST une question d'évaluation : la tendance
+    # fait partie du verdict.
+    "bonne croissance", "forte croissance", "faible croissance",
+    "en croissance", "bonne evolution", "mauvaise evolution",
+    "comment a evolue", "a augmente", "a baisse", "a progresse",
+    "a recule", "en hausse", "en baisse",
+    "bonne dynamique", "mauvaise dynamique",
 )
 
 # Les indicateurs de RÉSULTAT : leur niveau (bénéfice ou

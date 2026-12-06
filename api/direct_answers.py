@@ -161,18 +161,20 @@ def _wanted_year(year) -> int | None:
         return None
 
 
-def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
-    """La meilleure ligne par année pour un indicateur : confiance
-    la plus haute ; à égalité, le rapport de l'année elle-même
-    plutôt que la colonne comparative du rapport suivant.
+def _row_rank(db, row: FinancialMetric) -> tuple:
+    """L'ordre de préférence entre deux lignes du même
+    indicateur et de la même année : unité monétaire d'abord
+    (Étape 28b), confiance ensuite, rapport de l'année
+    elle-même en dernier."""
+    own = 1 if _report_year(db, row) == row.year else 0
+    money = 1 if (row.unit or "MAD").upper() in _UNIT_TO_MAD else 0
+    return (money, float(row.confidence), own)
 
-    Étape 28b : à année égale, une ligne dont l'unité est
-    monétaire (MAD/KMAD/MMAD) passe AVANT une ligne d'unité non
-    monétaire (« % ») — pour un montant, une unité « % » est une
-    erreur d'extraction, et elle empoisonnait les comparaisons
-    (CIH 2021). S'il n'existe que la ligne fautive, elle reste
-    choisie : on affiche ce qui est stocké, sans inventer."""
-    rows = (
+
+def _metric_rows(db, company: Company, metric: str):
+    """Toutes les lignes stockées d'un indicateur pour une
+    société (valeur présente, confiance au-dessus du seuil)."""
+    return (
         db.query(FinancialMetric)
         .filter(
             FinancialMetric.company_id == company.id,
@@ -182,21 +184,125 @@ def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
         )
         .all()
     )
+
+
+def _raw_best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
+    """Le choix brut, sans arbitrage d'échelle : la meilleure
+    ligne par année selon _row_rank.
+
+    Étape 28b : à année égale, une ligne dont l'unité est
+    monétaire (MAD/KMAD/MMAD) passe AVANT une ligne d'unité non
+    monétaire (« % ») — pour un montant, une unité « % » est une
+    erreur d'extraction, et elle empoisonnait les comparaisons
+    (CIH 2021). S'il n'existe que la ligne fautive, elle reste
+    choisie : on affiche ce qui est stocké, sans inventer."""
+    best: dict[int, FinancialMetric] = {}
+    for row in _metric_rows(db, company, metric):
+        current = best.get(row.year)
+        if current is None or _row_rank(db, row) > _row_rank(db, current):
+            best[row.year] = row
+    return best
+
+
+# Étape 51 : l'ancre d'échelle d'une société — son total de
+# bilan, à défaut son chiffre d'affaires ou son PNB.
+_SCALE_ANCHOR_METRICS = ("total_assets", "revenue", "net_banking_income")
+# Sous ce rapport à l'échelle (0,01 %), un montant est
+# dérisoire pour la société : ce n'est pas son total.
+_DERISORY_FRACTION = 1e-4
+# Au-delà de ce rapport entre candidates d'une même année,
+# les échelles sont incompatibles : il faut arbitrer (même
+# seuil que le garde-fou des années déviantes, Étape 47).
+_DIVERGENCE = 20.0
+
+
+def _company_scale_mad(db, company: Company, year: int) -> float | None:
+    """L'échelle de la société pour une année, en MAD : son
+    total de bilan (à défaut son chiffre d'affaires ou son
+    PNB), choisi au brut dans la base. None si rien de tout
+    cela n'est connu — l'arbitrage dégrade alors en ⚠."""
+    for anchor_metric in _SCALE_ANCHOR_METRICS:
+        rows = _raw_best_rows(db, company, anchor_metric)
+        if not rows:
+            continue
+        row = rows.get(year)
+        if row is None:
+            row = rows[min(rows, key=lambda y: abs(y - year))]
+        mad = _to_mad(row.value, row.unit)
+        if mad:
+            return mad
+    return None
+
+
+def _arbitrate_scale(db, company: Company, rows, best):
+    """Étape 51 — l'arbitrage d'échelle, après le choix brut.
+
+    Le trou qu'il ferme (cas réel, vérification en direct du
+    6 décembre 2026) : pour le résultat net 2024
+    d'Attijariwafa, deux lignes se disputaient l'année — la
+    vraie (11 682 774 KMAD, confiance 0,85, lue dans le compte
+    de résultat) et une ligne de la ventilation par pôle
+    (599 MAD, confiance 1,00). Les deux unités sont
+    monétaires : la confiance a décidé, et la plateforme a
+    servi « 599 MAD » pour une banque dont le résultat réel
+    est de 11,7 milliards. Le garde-fou des années déviantes
+    (Étape 47) ne protège que le tableau toutes-années ; le
+    chiffre simple n'avait AUCUN contrôle d'échelle.
+
+    La règle, pour chaque année où les candidates divergent
+    de plus de 20 fois une fois converties en MAD :
+    - si l'échelle de la société est connue et que la ligne
+      choisie est dérisoire devant elle (moins de 0,01 % du
+      total bilan / CA / PNB) alors qu'une candidate
+      plausible existe, on prend la meilleure plausible ;
+    - sinon (aucune plausible, ou échelle inconnue), on
+      garde la ligne mais on la marque « suspecte » : le
+      rendu du chiffre simple affichera un ⚠ au lieu de
+      servir un montant sec.
+    Une ligne seule n'est jamais touchée : sans concurrente,
+    il n'y a rien à arbitrer."""
+    by_year: dict[int, list] = {}
+    for row in rows:
+        by_year.setdefault(row.year, []).append(row)
+    for year, chosen in list(best.items()):
+        cands = by_year.get(year, [])
+        if len(cands) < 2:
+            continue
+        mads = {id(r): _to_mad(r.value, r.unit) for r in cands}
+        known = [v for v in mads.values() if v]
+        if len(known) < 2 or max(known) / min(known) <= _DIVERGENCE:
+            continue
+        chosen_mad = mads.get(id(chosen))
+        if chosen_mad is None:
+            continue  # échelle de la ligne inconnue : déjà signalée au rendu
+        anchor = _company_scale_mad(db, company, year)
+        if anchor is not None:
+            plausible = [
+                r for r in cands
+                if mads[id(r)] is not None
+                and mads[id(r)] >= anchor * _DERISORY_FRACTION
+            ]
+            if plausible and chosen not in plausible:
+                best[year] = max(plausible, key=lambda r: _row_rank(db, r))
+                continue
+            if not plausible:
+                chosen._scale_suspect = True
+        else:
+            chosen._scale_suspect = True
+    return best
+
+
+def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
+    """La meilleure ligne par année pour un indicateur : le
+    choix brut (_row_rank), puis l'arbitrage d'échelle de
+    l'Étape 51."""
+    rows = _metric_rows(db, company, metric)
     best: dict[int, FinancialMetric] = {}
     for row in rows:
         current = best.get(row.year)
-        if current is None:
+        if current is None or _row_rank(db, row) > _row_rank(db, current):
             best[row.year] = row
-            continue
-        cur_own = 1 if _report_year(db, current) == current.year else 0
-        new_own = 1 if _report_year(db, row) == row.year else 0
-        cur_money = 1 if (current.unit or "MAD").upper() in _UNIT_TO_MAD else 0
-        new_money = 1 if (row.unit or "MAD").upper() in _UNIT_TO_MAD else 0
-        if (new_money, float(row.confidence), new_own) > (
-            cur_money, float(current.confidence), cur_own
-        ):
-            best[row.year] = row
-    return best
+    return _arbitrate_scale(db, company, rows, best)
 
 
 def _report_year(db, row: FinancialMetric) -> int | None:
@@ -256,9 +362,19 @@ def _render_single(company: Company, row: FinancialMetric, source: dict) -> str:
             f"base structurée, recopié sans calcul du modèle."
         )
     unit = _UNIT_LABELS.get(row.unit, row.unit)
+    # Étape 51 : une ligne marquée par l'arbitrage d'échelle
+    # (candidates incompatibles, aucune tranchée) se sert
+    # avec un ⚠, jamais comme un montant sec.
+    warn = ""
+    if getattr(row, "_scale_suspect", False):
+        warn = (
+            "\n\n⚠ D'autres lignes du même indicateur divergent "
+            "fortement pour cette année (échelles incompatibles) : "
+            "vérifiez ce chiffre à la page source avant de l'utiliser."
+        )
     return (
         f"**{_label_for(row.normalized_metric_name, row.metric_name)} — {company.name} ({row.year}) : "
-        f"{_fmt(row.value)} {unit}**\n\n"
+        f"{_fmt(row.value)} {unit}**{warn}\n\n"
         f"Chiffre extrait du rapport annuel (p.{source['page']}) — "
         f"base structurée, recopié sans calcul du modèle."
     )
