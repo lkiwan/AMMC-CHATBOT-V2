@@ -13,12 +13,17 @@ public est branché, pour ne plus avoir à le redécouvrir._
    (`lkiwan/AMMC-CHATBOT-V2`, branche `main`), Root Directory =
    `frontend`, build `npm run build`, sortie `dist`. Chaque push sur
    `main` redéploie le front automatiquement.
-3. **API (serveur Oracle)** : le navigateur appelle directement
-   l'adresse du tunnel Cloudflare, donnée au build par la variable
-   Vercel **`VITE_API_BASE`** =
+3. **API (serveur Oracle)** : le navigateur appelle `/api/*` **sur le
+   domaine lui-même** (même origine). La réécriture de
+   `frontend/vercel.json` transmet ces appels à l'adresse du tunnel
+   Cloudflare, côté serveur :
    `https://widespread-invitations-charged-characterization.trycloudflare.com`.
-   Le `vercel.json` du frontend garde en plus une réécriture `/api/*`
-   vers la même adresse, en secours.
+   ⚠️ Les appels **directs** du navigateur vers l'adresse du tunnel
+   sont **bloqués par Cloudflare** (403 « Your request was blocked »,
+   prouvé le 2026-12-06) : ne JAMAIS régler `VITE_API_BASE` chez
+   Vercel — le front retomberait sur les appels directs et tout
+   casserait (badge « Offline », listes vides) alors que le serveur
+   répond bien via le domaine.
 4. **Backend** : le tunnel arrive sur le conteneur `ammc_prod_app`
    (127.0.0.1:8010) du serveur Oracle, dossier `~/ammc-v2` (clone de ce
    dépôt) ; PostgreSQL tourne dans `ammc_prod_postgres`.
@@ -27,8 +32,8 @@ public est branché, pour ne plus avoir à le redécouvrir._
 
 - **CORS** : le `.env` du serveur contient
   `CORS_ORIGINS=https://www.aivox.website,https://aivox.website,https://chatbot-ammc.vercel.app,http://localhost:5173,http://127.0.0.1:5173`.
-  Sans les origines publiques, le navigateur bloque toutes les réponses
-  (badge « Offline », listes vides) alors que le serveur répond bien.
+  Le chemin public (même origine via la réécriture Vercel) n'en dépend
+  plus ; il reste utile pour les appels directs de test.
 - **Le tunnel doit être sur le réseau Docker de l'app** :
   `docker network connect ammc-v2_default ammc_quicktunnel`
   (fait le 2026-12-06 ; à revérifier si les conteneurs sont recréés).
@@ -47,8 +52,8 @@ public est branché, pour ne plus avoir à le redécouvrir._
   `aivox.website` (erreur navigateur ERR_SSL_VERSION_OR_CIPHER_MISMATCH).
   Le domaine reste chez Vercel, qui porte le certificat.
 - **L'adresse du tunnel change si cloudflared redémarre.** Il faudra
-  alors mettre à jour `VITE_API_BASE` chez Vercel ET la destination de
-  la réécriture `/api` dans `frontend/vercel.json`, puis redéployer.
+  alors mettre à jour la destination de la réécriture `/api` dans
+  `frontend/vercel.json`, puis redéployer.
 - `prerender.mjs` publie le bundle sous le nom stable
   `/assets/entry.js` : après un déploiement, un cache (navigateur ou
   CDN) peut servir l'ancienne version un moment — tester en navigation
