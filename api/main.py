@@ -44,6 +44,7 @@ comme api/chat.py l'exige.
 import asyncio
 import csv
 import json
+import re
 import secrets
 import sys
 import threading
@@ -486,6 +487,29 @@ def _thread_for_storage(request: ChatRequest, reply: str) -> list[dict]:
     return thread[-60:]
 
 
+# Le libellé d'une source se termine par « , p.106 », parfois
+# précédé de l'année : « COSUMAR (2024), p.106 ».
+_SOURCE_LABEL_TAIL_RE = re.compile(r"\s*(\(\d{4}\)\s*)?,\s*p\.\d+\s*$")
+
+
+def _company_for_history(request: ChatRequest, sources) -> str | None:
+    """La société à ranger dans l'historique : la sélection de
+    la barre latérale si elle existe ; sinon celle que la
+    réponse cite réellement (le libellé de sa première
+    source). Avant, sans sélection, l'entrée de conversation
+    restait sans société alors que la réponse parlait d'une
+    société précise — le badge manquait dans la liste."""
+    if request.company:
+        return request.company
+    for s in sources or []:
+        if not isinstance(s, dict):
+            continue
+        name = _SOURCE_LABEL_TAIL_RE.sub("", s.get("label") or "").strip()
+        if name:
+            return name
+    return request.company
+
+
 @app.get("/api/history")
 def history(request: Request, limit: int = Query(200, ge=1, le=500)):
     if not _DB_AVAILABLE:
@@ -910,7 +934,7 @@ def chat(request: ChatRequest, http_request: Request):
             db.close()
             _log_question(request, http_request, started, None, error=f"{type(exc).__name__}: {exc}")
             raise
-        auth.add_history(db, user, request.message, reply, request.company, request.year, sources,
+        auth.add_history(db, user, request.message, reply, _company_for_history(request, sources), request.year, sources,
                          conversation_id=request.conversation_id,
                          thread=_thread_for_storage(request, reply))
         db.commit()
@@ -974,7 +998,7 @@ def chat_stream(request: ChatRequest, http_request: Request):
                 try:
                     if not error:
                         auth.add_history(db, user, request.message, "".join(parts),
-                                         request.company, request.year, sources,
+                                         _company_for_history(request, sources), request.year, sources,
                                          conversation_id=request.conversation_id,
                                          thread=_thread_for_storage(request, "".join(parts)))
                     db.commit()

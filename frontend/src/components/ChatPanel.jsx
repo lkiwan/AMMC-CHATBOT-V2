@@ -101,6 +101,18 @@ function exchangeCount(item) {
   return Math.max(1, item.thread.filter((m) => m.role === "user").length);
 }
 
+// La société d'une réponse, lue dans le libellé de sa première
+// source (« COSUMAR (2024), p.106 » → « COSUMAR ») — sert quand
+// aucune société n'est sélectionnée dans la barre latérale :
+// l'entrée de conversation garde ainsi son badge.
+function companyFromSources(sources) {
+  for (const s of sources || []) {
+    const name = (s?.label || "").replace(/\s*(\(\d{4}\)\s*)?,\s*p\.\d+\s*$/, "").trim();
+    if (name) return name;
+  }
+  return null;
+}
+
 // Mots-outils : ils ne disent rien sur le sujet d'une question.
 const QUERY_STOP = new Set([
   "quel", "quelle", "quels", "quelles", "est", "sont", "le", "la",
@@ -478,18 +490,23 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
               { role: "user",      content: question },
               { role: "assistant", content: answerText },
             ];
-            setQaHistory((h) => [
-              {
+            setQaHistory((h) => {
+              const prev = h.find((x) => x.conversationId === conversationId);
+              const item = {
                 conversationId,
                 question,
                 answer: answerText,
-                companyName: companyName || null,
+                // La société de la sélection ; à défaut, celle
+                // que la réponse cite ; à défaut, celle déjà
+                // connue de la conversation (un suivi sans
+                // source n'efface pas le badge).
+                companyName: companyName || companyFromSources(sources) || prev?.companyName || null,
                 year: year ? String(year) : null,
                 timestamp: Date.now(),
                 thread: savedThread,
-              },
-              ...h.filter((x) => x.conversationId !== conversationId),
-            ].slice(0, MAX_HISTORY));
+              };
+              return [item, ...h.filter((x) => x.conversationId !== conversationId)].slice(0, MAX_HISTORY);
+            });
             if (isUser) {
               // Le serveur fait foi : on resynchronise (avec les
               // id dont la suppression par élément a besoin),

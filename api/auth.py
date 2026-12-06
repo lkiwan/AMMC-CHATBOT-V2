@@ -334,8 +334,13 @@ def add_history(db: Session, user: User, question: str, answer: str,
     if row is not None:
         row.question = question[:40000] if question else question
         row.answer = (answer or "")[:40000]
-        row.company_name = (company or "")[:500]
-        row.year = (year or "")[:20]
+        # Société et année ne sont écrasées que si l'échange en
+        # apporte : un suivi sans source ni sélection ne doit
+        # pas effacer le badge déjà connu de la conversation.
+        if company:
+            row.company_name = company[:500]
+        if year:
+            row.year = year[:20]
         row.sources = sources
         if thread is not None:
             row.thread = thread

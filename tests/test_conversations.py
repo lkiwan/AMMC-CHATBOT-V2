@@ -100,6 +100,23 @@ class TestConversations:
         db.commit()
         assert db.query(ChatHistory).count() == 2
 
+    def test_suivi_sans_societe_nefface_pas_le_badge(self, db):
+        # Un échange de suivi sans société ni année (réponse
+        # sans source, aucune sélection) ne doit pas effacer
+        # la société déjà connue de la conversation.
+        user = _user(db)
+        auth.add_history(db, user, "Q1 ?", "R1.", "COSUMAR", "2024", [],
+                         conversation_id="conv-9",
+                         thread=[{"role": "user", "content": "Q1 ?"}])
+        db.commit()
+        auth.add_history(db, user, "Et alors ?", "Suite.", None, None, [],
+                         conversation_id="conv-9",
+                         thread=[{"role": "user", "content": "Q1 ?"}])
+        db.commit()
+        item = auth.get_history(db, user)[0]
+        assert item["companyName"] == "COSUMAR"
+        assert item["year"] == "2024"
+
 
 class TestSuppressionParElement:
     def test_suppression_reelle(self, db):
