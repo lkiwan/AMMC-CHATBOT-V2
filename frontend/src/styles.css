@@ -2928,3 +2928,32 @@ input, textarea { font-family: var(--sans); }
   .j-sectors { grid-template-columns: 1fr; }
   .j-dateline span:last-child { display: none; }
 }
+
+/* ── Étape 62b — le haut de page sur téléphone ───────────────────
+   Retour d'Omar (capture iPhone) : la manchette publique collée
+   en haut (sticky) passait SOUS la barre translucide du
+   navigateur intégré et devenait floue/illISIBLE, et la ligne
+   d'édition se serrait jusqu'à se casser (« SOURCE : / AMMC »).
+   Corrections : la manchette n'est plus collée (une vitrine n'en
+   a pas besoin, les appels à l'action sont répétés dans la page),
+   elle se compose en deux lignes propres sur téléphone, la ligne
+   d'édition garde deux segments sur une seule ligne, et les
+   boutons de la une prennent toute la largeur, centrés. */
+.pub-nav { position: static; }
+@media (max-width: 820px) {
+  .pub-nav {
+    flex-direction: column; align-items: stretch; gap: 9px;
+    padding: 12px 16px 10px;
+  }
+  .pub-nav nav {
+    display: flex; justify-content: space-between; gap: 10px;
+  }
+  .j-dateline {
+    flex-wrap: nowrap; font-size: 10px; letter-spacing: .05em;
+    white-space: nowrap; overflow: hidden;
+  }
+  .j-dateline-extra { display: none; }
+  .j-hero-cta { flex-direction: column; align-items: stretch; }
+  .j-btn { text-align: center; }
+  .j-lede { font-size: 16px; }
+}

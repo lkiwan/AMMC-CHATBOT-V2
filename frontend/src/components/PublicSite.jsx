@@ -211,7 +211,10 @@ function LandingPage() {
   return (
     <PublicShell>
       <div className="j-dateline">
-        <span>Bourse de Casablanca · Rapports annuels officiels</span>
+        <span>
+          Bourse de Casablanca
+          <span className="j-dateline-extra"> · Rapports annuels officiels</span>
+        </span>
         <span>Source : AMMC</span>
         <span>Édition en continu</span>
       </div>
