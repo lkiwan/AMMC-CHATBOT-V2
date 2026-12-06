@@ -33,6 +33,7 @@ import os
 import re
 import secrets
 from datetime import date as date_cls
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import func, text
@@ -311,7 +312,35 @@ def public_user(user: User) -> dict:
 
 def add_history(db: Session, user: User, question: str, answer: str,
                 company: Optional[str] = None, year: Optional[str] = None,
-                sources: Optional[list] = None) -> None:
+                sources: Optional[list] = None,
+                conversation_id: Optional[str] = None,
+                thread: Optional[list] = None) -> None:
+    """Enregistre un échange dans l'historique du compte.
+
+    Étape Conversations : avec un `conversation_id`, la ligne
+    de la conversation est MISE À JOUR (dernier échange, fil
+    complet, date rafraîchie pour remonter en tête de liste)
+    au lieu d'empiler une ligne par message. Sans identifiant
+    (anciens clients), le comportement d'origine : une ligne
+    par échange."""
+    row = None
+    if conversation_id:
+        row = (
+            db.query(ChatHistory)
+            .filter(ChatHistory.user_id == user.id,
+                    ChatHistory.conversation_id == conversation_id)
+            .first()
+        )
+    if row is not None:
+        row.question = question[:40000] if question else question
+        row.answer = (answer or "")[:40000]
+        row.company_name = (company or "")[:500]
+        row.year = (year or "")[:20]
+        row.sources = sources
+        if thread is not None:
+            row.thread = thread
+        row.created_at = datetime.now(timezone.utc)
+        return
     db.add(ChatHistory(
         user_id=user.id,
         question=question[:40000] if question else question,
@@ -319,7 +348,28 @@ def add_history(db: Session, user: User, question: str, answer: str,
         company_name=(company or "")[:500],
         year=(year or "")[:20],
         sources=sources,
+        conversation_id=conversation_id,
+        thread=thread,
     ))
+
+
+def delete_history_item(db: Session, user: User, item_id: int) -> bool:
+    """Étape Conversations : supprime UN élément de
+    l'historique du compte (la suppression par élément
+    n'existait que côté affichage — l'élément réapparaissait
+    au rechargement). Ne touche jamais l'historique d'un
+    autre compte. Rend True si une ligne a été supprimée
+    (le commit appartient à l'appelant, comme le reste)."""
+    row = (
+        db.query(ChatHistory)
+        .filter(ChatHistory.id == item_id,
+                ChatHistory.user_id == user.id)
+        .first()
+    )
+    if row is None:
+        return False
+    db.delete(row)
+    return True
 
 
 def get_history(db: Session, user: User, limit: int = 100) -> list[dict]:
@@ -333,13 +383,17 @@ def get_history(db: Session, user: User, limit: int = 100) -> list[dict]:
     out = []
     for r in reversed(rows):  # newest last in the list for chronological UI order
         out.append({
+            "id": r.id,
+            "conversationId": r.conversation_id,
             "question": r.question,
             "answer": r.answer or "",
             "companyName": r.company_name or "",
             "year": r.year or "",
             "sources": r.sources or [],
             "timestamp": int(r.created_at.timestamp() * 1000),
-            "thread": [
+            # Le fil stocké (Étape Conversations) ; à défaut
+            # (anciennes lignes), la paire seule, comme avant.
+            "thread": r.thread or [
                 {"role": "user", "content": r.question, "sources": []},
                 {"role": "assistant", "content": r.answer or "", "sources": r.sources or []},
             ],

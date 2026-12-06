@@ -321,6 +321,12 @@ class ChatRequest(BaseModel):
     company: str | None = None
     year: str | None = None
     sector: str | None = None
+    # Étape Conversations : l'identifiant de la conversation en
+    # cours et son fil AVANT cet échange — ils ne servent qu'à
+    # l'historique du compte (le serveur y ajoute la nouvelle
+    # paire avant de stocker).
+    conversation_id: str | None = None
+    thread: list[dict] = []
     # client-declared role, purely for analytics attribution
     role: Literal["", "demo", "admin", "user"] = ""
     # account session token; when present the daily quota is enforced and the
@@ -453,6 +459,33 @@ def auth_me(request: Request):
     return result
 
 
+def _clean_thread(raw) -> list[dict]:
+    """Étape Conversations : le fil envoyé par le client,
+    nettoyé avant stockage — rôles connus seulement, contenus
+    texte, 60 messages au plus. Le client envoie le fil AVANT
+    l'échange en cours ; _thread_for_storage y ajoute la
+    nouvelle paire."""
+    out = []
+    for m in (raw or [])[:60]:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        content = m.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            continue
+        out.append({"role": role, "content": content[:40000]})
+    return out
+
+
+def _thread_for_storage(request: ChatRequest, reply: str) -> list[dict]:
+    """Le fil complet à stocker pour la conversation : le fil
+    nettoyé du client + la paire qui vient d'être échangée."""
+    thread = _clean_thread(request.thread)
+    thread.append({"role": "user", "content": (request.message or "")[:40000]})
+    thread.append({"role": "assistant", "content": (reply or "")[:40000]})
+    return thread[-60:]
+
+
 @app.get("/api/history")
 def history(request: Request, limit: int = Query(200, ge=1, le=500)):
     if not _DB_AVAILABLE:
@@ -474,6 +507,22 @@ def history_delete(request: Request):
         if user is None:
             raise HTTPException(status_code=401, detail="Session invalide ou expirée.")
         db.query(ChatHistory).filter(ChatHistory.user_id == user.id).delete()
+    return {"ok": True}
+
+
+@app.delete("/api/history/{item_id}")
+def history_item_delete(item_id: int, request: Request):
+    """Étape Conversations : la suppression d'UN élément —
+    avant, elle n'existait que côté affichage et l'élément
+    réapparaissait au rechargement."""
+    if not _DB_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Base de données indisponible.")
+    with get_db() as db:
+        user = auth.get_user_by_token(db, _bearer_token(request))
+        if user is None:
+            raise HTTPException(status_code=401, detail="Session invalide ou expirée.")
+        if not auth.delete_history_item(db, user, item_id):
+            raise HTTPException(status_code=404, detail="Élément introuvable.")
     return {"ok": True}
 
 
@@ -861,7 +910,9 @@ def chat(request: ChatRequest, http_request: Request):
             db.close()
             _log_question(request, http_request, started, None, error=f"{type(exc).__name__}: {exc}")
             raise
-        auth.add_history(db, user, request.message, reply, request.company, request.year, sources)
+        auth.add_history(db, user, request.message, reply, request.company, request.year, sources,
+                         conversation_id=request.conversation_id,
+                         thread=_thread_for_storage(request, reply))
         db.commit()
         db.close()
     else:
@@ -923,7 +974,9 @@ def chat_stream(request: ChatRequest, http_request: Request):
                 try:
                     if not error:
                         auth.add_history(db, user, request.message, "".join(parts),
-                                         request.company, request.year, sources)
+                                         request.company, request.year, sources,
+                                         conversation_id=request.conversation_id,
+                                         thread=_thread_for_storage(request, "".join(parts)))
                     db.commit()
                 finally:
                     db.close()

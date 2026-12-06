@@ -126,19 +126,19 @@ function bearerHeaders(extra = {}) {
   return headers;
 }
 
-export async function sendChat(message, history, { rapport, company, year, sector } = {}) {
+export async function sendChat(message, history, { rapport, company, year, sector, conversationId, thread } = {}) {
   return request("/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, history, rapport, company, year, sector, role: currentRole(), token: sessionToken() }),
+    body: JSON.stringify({ message, history, rapport, company, year, sector, conversation_id: conversationId || null, thread: thread || [], role: currentRole(), token: sessionToken() }),
   });
 }
 
-export async function sendChatStream(message, history, { rapport, company, year, sector } = {}, { onToken, onDone, onError } = {}) {
+export async function sendChatStream(message, history, { rapport, company, year, sector, conversationId, thread } = {}, { onToken, onDone, onError } = {}) {
   const res = await fetch(`${API_BASE}/api/chat/stream`, {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ message, history, rapport, company, year, sector, role: currentRole(), token: sessionToken() }),
+    body: JSON.stringify({ message, history, rapport, company, year, sector, conversation_id: conversationId || null, thread: thread || [], role: currentRole(), token: sessionToken() }),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -178,6 +178,7 @@ export const loginUser = (email, password) =>
 export const fetchMe = () => request("/auth/me", { headers: bearerHeaders() });
 export const fetchHistory = (limit = 200) => request(`/history?limit=${limit}`, { headers: bearerHeaders() });
 export const deleteHistory = () => request("/history", { method: "DELETE", headers: bearerHeaders() });
+export const deleteHistoryItem = (id) => request(`/history/${id}`, { method: "DELETE", headers: bearerHeaders() });
 export const fetchAdminUsers = (limit = 500) => request(`/admin/users?limit=${limit}`);
 export const fetchAdminUserHistory = (userId, limit = 100) => request(`/admin/users/${userId}/history?limit=${limit}`);
 export const fetchAdminAnon = (limit = 200) => request(`/admin/anon?limit=${limit}`);

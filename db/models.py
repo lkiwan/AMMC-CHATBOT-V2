@@ -548,6 +548,15 @@ class ChatHistory(Base):
     company_name: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     year: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     sources: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # Étape Conversations : l'identifiant de la conversation
+    # (généré par le client) et son fil complet. Avant, chaque
+    # échange créait une ligne isolée : impossible de rouvrir
+    # une vraie conversation, et « Continuer » ne restaurait
+    # qu'une seule paire. Les anciennes lignes gardent ces
+    # champs vides — chacune reste une conversation d'un
+    # seul échange.
+    conversation_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    thread: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -556,6 +565,7 @@ class ChatHistory(Base):
 
     __table_args__ = (
         Index("ix_chat_history_user", "user_id", "created_at"),
+        Index("ix_chat_history_conversation", "user_id", "conversation_id"),
     )
 
     def __repr__(self) -> str:

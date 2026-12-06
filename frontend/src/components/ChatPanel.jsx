@@ -9,7 +9,7 @@
 // fait foi, pas le navigateur.
 
 import React, { useEffect, useRef, useState } from "react";
-import { deleteHistory, fetchHistory, fetchMe, fetchSuggestions, sendChatStream, trackEvent } from "../api.js";
+import { deleteHistory, deleteHistoryItem, fetchHistory, fetchMe, fetchSuggestions, sendChatStream, trackEvent } from "../api.js";
 import Markdown from "./Markdown.jsx";
 
 const LS_KEY       = "ammc-qa-history";
@@ -55,6 +55,50 @@ function foldFr(s) {
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
+}
+
+// ── Étape Conversations : l'historique devient de vraies
+// conversations (une entrée par conversation, fil complet).
+
+// L'identifiant d'une conversation, généré par le client et
+// envoyé avec chaque question : le serveur s'en sert pour
+// mettre à jour LA ligne de la conversation au lieu d'empiler
+// une ligne par échange.
+function newConversationId() {
+  if (crypto?.randomUUID) return crypto.randomUUID();
+  return `c-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+}
+
+// La clé stable d'un élément de la liste (serveur : son id ;
+// local : l'identifiant de conversation ; ancien : l'horodatage).
+function historyKey(item) {
+  return item.id ?? item.conversationId ?? `t-${item.timestamp}`;
+}
+
+// Le titre d'une conversation : sa première question.
+function historyTitle(item) {
+  const first = item.thread?.find((m) => m.role === "user")?.content || item.question || "";
+  return first.length > 90 ? first.slice(0, 90) + "…" : first;
+}
+
+// La date lisible d'un élément : « Aujourd'hui · 14:32 »,
+// « Hier · 09:15 », « 12 nov. · 18:03 » — avant, seule l'heure
+// s'affichait, impossible de distinguer les jours.
+function historyDateLabel(ts) {
+  const d = new Date(ts);
+  const now = new Date();
+  const time = d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return `Aujourd'hui · ${time}`;
+  const yest = new Date(now);
+  yest.setDate(now.getDate() - 1);
+  if (d.toDateString() === yest.toDateString()) return `Hier · ${time}`;
+  return `${d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" })} · ${time}`;
+}
+
+// Le nombre d'échanges d'une conversation (ses questions).
+function exchangeCount(item) {
+  if (!item.thread?.length) return 1;
+  return Math.max(1, item.thread.filter((m) => m.role === "user").length);
 }
 
 // Mots-outils : ils ne disent rien sur le sujet d'une question.
@@ -168,7 +212,12 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
   // Persistent Q&A history — survives new sessions and company/year changes
   const [qaHistory, setQaHistory] = useState(loadHistory);
   const [showHistory, setShowHistory] = useState(false);
-  const [expandedIdx, setExpandedIdx] = useState(null);
+  const [expandedKey, setExpandedKey] = useState(null);
+  // Étape Conversations : l'identifiant de la conversation en
+  // cours (une nouvelle à chaque session et chaque changement
+  // de contexte), et la recherche dans l'historique.
+  const [conversationId, setConversationId] = useState(newConversationId);
+  const [historyQuery, setHistoryQuery] = useState("");
 
   const isBank = sector?.toLowerCase().includes("banque") || sector?.toLowerCase().includes("assur");
   const suggestions = buildExamples(companyName || "COSUMAR", year || 2021, isBank);
@@ -202,6 +251,8 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     setMessages([]);
     setError(null);
     setInput("");
+    // Un nouveau contexte = une nouvelle conversation.
+    setConversationId(newConversationId());
     // History intentionally NOT cleared here — persists across context switches
   }, [company, year]);
 
@@ -213,13 +264,14 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     setMessages([]);
     setError(null);
     setInput("");
+    setConversationId(newConversationId());
     // History intentionally NOT cleared — persists across sessions
   };
 
   const clearHistory = () => {
     setQaHistory([]);
     setShowHistory(false);
-    setExpandedIdx(null);
+    setExpandedKey(null);
     if (isUser) deleteHistory().catch(() => {});
   };
 
@@ -231,14 +283,25 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
           { role: "assistant", content: item.answer,   sources: [] },
         ];
     setMessages(thread);
+    // Continuer = reprendre LA MÊME conversation : ses
+    // prochains échanges mettront à jour son entrée existante.
+    setConversationId(item.conversationId || newConversationId());
     setShowHistory(false);
-    setExpandedIdx(null);
+    setExpandedKey(null);
     setError(null);
     setTimeout(() => {
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
       textRef.current?.focus();
     }, 50);
   };
+
+  // La liste affichée : les conversations filtrées par la
+  // recherche (titre + société, accents ignorés).
+  const visibleHistory = qaHistory.filter((item) => {
+    const q = foldFr(historyQuery.trim());
+    if (!q) return true;
+    return foldFr(`${historyTitle(item)} ${item.companyName || ""}`).includes(q);
+  });
 
   // Pendant la frappe : après 200 ms de pause, on demande les
   // suggestions au serveur, complétées par les questions de
@@ -338,6 +401,12 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
       .slice(-8)
       .map(({ role, content }) => ({ role, content }));
 
+    // Le fil COMPLET visible, pour l'historique-conversation :
+    // le contexte envoyé au modèle reste, lui, limité à 8.
+    const threadSnapshot = messages
+      .filter((m) => m.role !== "system")
+      .map(({ role, content }) => ({ role, content }));
+
     // Demo guard — block if limit reached
     if (isDemo) {
       const used = getDemoMsgsUsed();
@@ -368,7 +437,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
       await sendChatStream(
         question,
         history,
-        { company: company || null, year: year ? String(year) : null, sector: sector || null },
+        { company: company || null, year: year ? String(year) : null, sector: sector || null, conversationId, thread: threadSnapshot },
         {
           onToken: (token) => {
             answerText += token;
@@ -401,14 +470,17 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
               onOpenSource(cited);
               if (!pdfOpen) onTogglePdf?.();
             }
-            // Save Q&A pair + full thread to persistent history
+            // Étape Conversations : la conversation en cours est
+            // MISE À JOUR avec le fil complet — pas une nouvelle
+            // entrée par échange.
             const savedThread = [
-              ...history,
+              ...threadSnapshot,
               { role: "user",      content: question },
               { role: "assistant", content: answerText },
             ];
             setQaHistory((h) => [
               {
+                conversationId,
                 question,
                 answer: answerText,
                 companyName: companyName || null,
@@ -416,8 +488,19 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                 timestamp: Date.now(),
                 thread: savedThread,
               },
-              ...h,
+              ...h.filter((x) => x.conversationId !== conversationId),
             ].slice(0, MAX_HISTORY));
+            if (isUser) {
+              // Le serveur fait foi : on resynchronise (avec les
+              // id dont la suppression par élément a besoin),
+              // après un court délai — le serveur enregistre
+              // l'échange à la toute fin du flux.
+              setTimeout(() => {
+                fetchHistory(200)
+                  .then((res) => setQaHistory(res.messages || []))
+                  .catch(() => {});
+              }, 800);
+            }
             if (isUser) {
               setUserQuota((q) => (q ? { ...q, quota_left: Math.max(0, q.quota_left - 1) } : q));
             }
@@ -587,19 +670,19 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
         <div ref={bottomRef} />
       </div>
 
-      {/* Persistent Q&A history bar — survives new sessions */}
+      {/* Conversations sauvegardées — survivent aux sessions */}
       {qaHistory.length > 0 && (
         <div className="chat-history-bar">
           <div className="chat-history-header">
             <button
               className="chat-history-toggle"
-              onClick={() => { setShowHistory((v) => !v); setExpandedIdx(null); }}
+              onClick={() => { setShowHistory((v) => !v); setExpandedKey(null); }}
             >
               <svg viewBox="0 0 16 16" fill="none" width="13" height="13">
                 <path d="M8 3v5l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
                 <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.3"/>
               </svg>
-              Historique
+              Conversations
               <span className="chat-history-count">{qaHistory.length}</span>
               <svg
                 viewBox="0 0 16 16" fill="none" width="12" height="12"
@@ -616,29 +699,51 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
           </div>
 
           {showHistory && (
+            <input
+              className="chat-history-search"
+              type="text"
+              value={historyQuery}
+              onChange={(e) => setHistoryQuery(e.target.value)}
+              placeholder="Rechercher une conversation…"
+            />
+          )}
+
+          {showHistory && (
             <div className="chat-history-list">
-              {qaHistory.map((item, i) => (
-                <div key={i} className={`chat-history-item${expandedIdx === i ? " expanded" : ""}`}>
+              {visibleHistory.length === 0 && (
+                <p className="chat-history-empty">
+                  Aucune conversation ne correspond à « {historyQuery} ».
+                </p>
+              )}
+              {visibleHistory.map((item) => {
+                const key = historyKey(item);
+                const expanded = expandedKey === key;
+                const count = exchangeCount(item);
+                return (
+                <div key={key} className={`chat-history-item${expanded ? " expanded" : ""}`}>
                   <div className="chat-history-item-row">
                     <button
                       className="chat-history-item-head"
-                      onClick={() => setExpandedIdx(expandedIdx === i ? null : i)}
+                      onClick={() => setExpandedKey(expanded ? null : key)}
                     >
                       <div className="chat-history-item-meta">
                         {item.companyName && (
                           <span className="chat-history-badge">{item.companyName}{item.year ? ` · ${item.year}` : ""}</span>
                         )}
+                        {count > 1 && (
+                          <span className="chat-history-badge count">{count} échanges</span>
+                        )}
                         <span className="chat-history-time">
-                          {new Date(item.timestamp).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
+                          {historyDateLabel(item.timestamp)}
                         </span>
                       </div>
                       <p className="chat-history-question">
-                        {item.question.length > 80 ? item.question.slice(0, 80) + "…" : item.question}
+                        {historyTitle(item)}
                       </p>
                       <svg
                         viewBox="0 0 16 16" fill="none" width="11" height="11"
                         className="chat-history-chevron"
-                        style={{ transform: expandedIdx === i ? "rotate(180deg)" : "rotate(0deg)" }}
+                        style={{ transform: expanded ? "rotate(180deg)" : "rotate(0deg)" }}
                       >
                         <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
                       </svg>
@@ -648,9 +753,15 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                       title="Supprimer"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setQaHistory((h) => h.filter((_, idx) => idx !== i));
-                        if (expandedIdx === i) setExpandedIdx(null);
-                        else if (expandedIdx > i) setExpandedIdx(expandedIdx - 1);
+                        // Étape Conversations : pour un compte, la
+                        // suppression part au serveur — avant, elle
+                        // ne touchait que l'affichage et l'élément
+                        // réapparaissait au rechargement.
+                        if (isUser && item.id) {
+                          deleteHistoryItem(item.id).catch(() => {});
+                        }
+                        setQaHistory((h) => h.filter((x) => x !== item));
+                        if (expanded) setExpandedKey(null);
                       }}
                     >
                       <svg viewBox="0 0 16 16" fill="none" width="12" height="12">
@@ -659,7 +770,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                     </button>
                   </div>
 
-                  {expandedIdx === i && (
+                  {expanded && (
                     <div className="chat-history-item-body">
                       <div className="chat-history-answer">
                         <Markdown>{item.answer}</Markdown>
@@ -690,7 +801,8 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                     </div>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
