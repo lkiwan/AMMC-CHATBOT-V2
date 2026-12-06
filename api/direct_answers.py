@@ -292,17 +292,93 @@ def _arbitrate_scale(db, company: Company, rows, best):
     return best
 
 
+def _arbitrate_duplicates(db, company: Company, rows, best):
+    """Étape 52 — le garde anti-doublon, après l'arbitrage
+    d'échelle.
+
+    Le trou qu'il ferme (cas réel, vérifié le 6 décembre
+    2026) : le résultat net 2023 d'Attijariwafa était servi
+    à 6 156 766 milliers de MAD — la valeur EXACTE du
+    résultat net 2021. Une annexe de transition du rapport
+    2023 (le bilan d'ouverture retraité au 31/12/2021) avait
+    été tamponnée « 2023 » à l'extraction, et à confiance et
+    unité égales, la préférence « rapport d'origine » la
+    faisait battre le vrai comparatif (9 063 420, rapport
+    2024). L'arbitrage d'échelle ne voit rien : 6,16 et 9,06
+    milliards sont la même échelle.
+
+    La signature d'une recopie ou d'un décalage de colonnes :
+    la MÊME valeur, au dirham près une fois convertie en
+    MAD, sur deux années NON adjacentes, alors que l'année
+    du milieu porte une valeur différente. Un résultat, un
+    chiffre d'affaires, un flux ne retombent jamais
+    exactement sur un montant d'il y a deux ans ; et la
+    condition « années non adjacentes + milieu différent »
+    protège les grandeurs naturellement constantes — un
+    capital social inchangé produit des doublons ADJACENTS
+    (2021 = 2022 = 2023), jamais touchés ici.
+
+    Le traitement, pour une paire suspecte (A, B) :
+    - si UNE seule des deux années possède une candidate de
+      valeur différente, c'est elle la fautive (l'autre est
+      corroborée telle quelle) : on la remplace par sa
+      meilleure candidate différente ;
+    - sinon (les deux ou aucune n'ont d'alternative), on ne
+      peut pas trancher : les lignes choisies sont marquées
+      suspectes et le chiffre simple affichera un ⚠ plutôt
+      qu'un montant sec."""
+    by_year: dict[int, list] = {}
+    for row in rows:
+        by_year.setdefault(row.year, []).append(row)
+    chosen_mad = {
+        year: _to_mad(row.value, row.unit) for year, row in best.items()
+    }
+    years = sorted(y for y, v in chosen_mad.items() if v is not None)
+    for i, y1 in enumerate(years):
+        for y2 in years[i + 1:]:
+            if y2 - y1 < 2:
+                continue  # années adjacentes : jamais touchées
+            if chosen_mad[y1] is None or chosen_mad[y1] != chosen_mad[y2]:
+                continue
+            middle_differs = any(
+                chosen_mad[y] is not None and chosen_mad[y] != chosen_mad[y1]
+                for y in years
+                if y1 < y < y2
+            )
+            if not middle_differs:
+                continue
+            alts = {}
+            for year in (y1, y2):
+                different = [
+                    r for r in by_year.get(year, [])
+                    if _to_mad(r.value, r.unit) is not None
+                    and _to_mad(r.value, r.unit) != chosen_mad[year]
+                ]
+                if different:
+                    alts[year] = max(
+                        different, key=lambda r: _row_rank(db, r))
+            if len(alts) == 1:
+                year, alt_row = next(iter(alts.items()))
+                best[year] = alt_row
+                chosen_mad[year] = _to_mad(alt_row.value, alt_row.unit)
+            else:
+                for year in (y1, y2):
+                    best[year]._scale_suspect = True
+    return best
+
+
 def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
     """La meilleure ligne par année pour un indicateur : le
     choix brut (_row_rank), puis l'arbitrage d'échelle de
-    l'Étape 51."""
+    l'Étape 51 et le garde anti-doublon de l'Étape 52."""
     rows = _metric_rows(db, company, metric)
     best: dict[int, FinancialMetric] = {}
     for row in rows:
         current = best.get(row.year)
         if current is None or _row_rank(db, row) > _row_rank(db, current):
             best[row.year] = row
-    return _arbitrate_scale(db, company, rows, best)
+    best = _arbitrate_scale(db, company, rows, best)
+    return _arbitrate_duplicates(db, company, rows, best)
 
 
 def _report_year(db, row: FinancialMetric) -> int | None:

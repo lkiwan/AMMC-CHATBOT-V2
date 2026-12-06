@@ -180,6 +180,44 @@ def _is_breakdown_page(page_text: str) -> bool:
     return any(marker in folded for marker in _BREAKDOWN_PAGE_MARKERS)
 
 
+# Étape 52 : les pages d'ANNEXE DE TRANSITION (première
+# application d'IFRS 17 / IFRS 9, bilan d'ouverture retraité)
+# présentent les états d'une AUTRE date — typiquement le
+# bilan d'ouverture au 31 décembre de l'année N-2 — avec les
+# mêmes libellés que les vrais états. Cas réel (Attijariwafa
+# RFA 2023, p.94) : « Effets de la 1ère application d'IFRS
+# 17 & IFRS 9 sur le bilan au 31 décembre 2021 » — ses
+# capitaux propres portent « Résultat net de l'exercice
+# 6 156 766 », le résultat net **2021**. La porte « bilan »
+# laissait passer la page et le lecteur de lignes, faute
+# d'année d'état sur la page, tamponnait la ligne avec
+# l'année du rapport (2023, lue dans le titre courant) : la
+# plateforme servait ensuite le RN 2021 comme RN 2023, et à
+# confiance égale la préférence « rapport d'origine » le
+# faisait battre le vrai comparatif (9 063 420, rapport
+# 2024). Même remède que la ventilation (Étape 51) : ces
+# pages sont exclues des lectures de secours — les vrais
+# états de l'année existent ailleurs dans le même rapport.
+_TRANSITION_PAGE_MARKERS = (
+    "premiere application",
+    "1ere application",
+    "bilan d ouverture",
+    "etat d ouverture",
+    "situation d ouverture",
+    "situation financiere d ouverture",
+)
+
+
+def _is_transition_page(page_text: str) -> bool:
+    """La page est-elle une annexe de transition (bilan
+    d'ouverture, première application d'une norme) ? (voir
+    le commentaire ci-dessus)"""
+    if not page_text:
+        return False
+    folded = _fold(page_text)
+    return any(marker in folded for marker in _TRANSITION_PAGE_MARKERS)
+
+
 def _is_spread_page(page) -> bool:
     """Étape 48 : la page est-elle une DOUBLE PAGE (deux pages
     A4 côte à côte dans une seule page PDF, format A3
@@ -440,7 +478,8 @@ class FinancialExtractor:
             tables, page_idx, page_text, context_unit, "table")
         if not results and _is_statement_page(page_text) \
                 and not _is_spread_page(page) \
-                and not _is_breakdown_page(page_text):
+                and not _is_breakdown_page(page_text) \
+                and not _is_transition_page(page_text):
             # Étape 45 : la page n'a donné AUCUN indicateur avec
             # la stratégie « lignes » — cas réel : le compte de
             # résultat consolidé IFRS de COSUMAR 2022 (p.88), sans
