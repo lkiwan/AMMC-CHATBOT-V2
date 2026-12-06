@@ -73,6 +73,19 @@ def _conversation_reply(question: str) -> str | None:
         max_year=max(years) if years else "2025",
     )
 
+
+def is_local_only(question: str) -> bool:
+    """Étape 60 : vrai si la couche conversation répond SEULE à ce
+    message (salutation, aide, identité, garde-fou…) — sans
+    recherche et sans modèle. Ces messages ne doivent pas consommer
+    le quota quotidien : un « bonjour » ne coûte rien à produire.
+    Le prédicat appelle la même fonction que le vrai chemin, donc
+    il ne peut pas diverger d'elle."""
+    try:
+        return _conversation_reply(question) is not None
+    except Exception:
+        return False
+
 _YEAR_RE = re.compile(r"\b(20\d{2}|19\d{2})\b")
 _META_STOP = {"du", "de", "la", "le", "les", "des", "au", "aux", "sa", "spa", "sca",
               "and", "of", "ex", "et", "al", "groupe", "group", "bank", "maroc",

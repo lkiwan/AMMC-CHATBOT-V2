@@ -31,6 +31,10 @@ export default function PdfViewer({ source, company, year, onClose, onSourceRead
   const [total, setTotal] = useState(null);
   const [imgUrl, setImgUrl] = useState(null);
   const [imgState, setImgState] = useState("idle");
+  // Étape 60 — zoom de lecture : la page à 200 % fait défiler le
+  // cadre dans les deux sens (les tableaux denses sont illisibles
+  // à la largeur du téléphone).
+  const [zoomed, setZoomed] = useState(false);
 
   useEffect(() => {
     fetchPdfs().then(setPdfs).catch(() => setPdfs([]));
@@ -43,6 +47,7 @@ export default function PdfViewer({ source, company, year, onClose, onSourceRead
       setTotal(null);
       setImgUrl(null);
       setImgState("idle");
+      setZoomed(false);
     }
   }, [current]);
 
@@ -52,6 +57,7 @@ export default function PdfViewer({ source, company, year, onClose, onSourceRead
     if (!isMobile || !current) return;
     let cancelled = false;
     setImgState("loading");
+    setZoomed(false);
     fetch(pdfPageUrl(current.url, page))
       .then(async (res) => {
         if (!res.ok) throw new Error("page");
@@ -169,6 +175,7 @@ export default function PdfViewer({ source, company, year, onClose, onSourceRead
                   className="pdf-page-img"
                   src={imgUrl}
                   alt={`Page ${page} du rapport`}
+                  style={{ width: zoomed ? "200%" : "100%" }}
                   onLoad={() => {
                     // Même contrat que le cadre PDF sur ordinateur :
                     // « la page s'affiche » autorise le pop (Mobile 8).
@@ -191,6 +198,13 @@ export default function PdfViewer({ source, company, year, onClose, onSourceRead
                 p.{page}
                 {total ? ` / ${total}` : ""}
               </span>
+              <button
+                className="pdf-page-btn"
+                onClick={() => setZoomed((z) => !z)}
+                aria-pressed={zoomed}
+              >
+                {zoomed ? "Réduire" : "Agrandir"}
+              </button>
               <button
                 className="pdf-page-btn"
                 disabled={total ? page >= total : false}

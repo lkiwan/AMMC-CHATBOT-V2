@@ -266,14 +266,12 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isUser, userToken]);
 
-  useEffect(() => {
-    setMessages([]);
-    setError(null);
-    setInput("");
-    // Un nouveau contexte = une nouvelle conversation.
-    setConversationId(newConversationId());
-    // History intentionally NOT cleared here — persists across context switches
-  }, [company, year]);
+  // Étape 60 — changer de société ou d'année ne vide PLUS la
+  // conversation visible : le nouveau contexte s'applique à la
+  // prochaine question, le fil reste à l'écran (avant, tout
+  // disparaissait dès qu'on touchait au contexte dans la barre
+  // latérale). Pour repartir de zéro, le bouton « Nouvelle
+  // conversation » (newSession) est là.
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });

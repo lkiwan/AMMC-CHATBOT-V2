@@ -71,7 +71,7 @@ from api.analytics import (append_event, get_anon_convos, get_deep, get_summary,
 
 from extraction.build_index import (build_index, find_pdfs, iter_reports,
                                     load_registry, load_scraper_meta)
-from api.chat import answer, answer_stream_tokens, invalidate, load_store
+from api.chat import answer, answer_stream_tokens, invalidate, is_local_only, load_store
 from api.suggest import suggest_questions
 from api.pdf_resolver import (cache_key_for, evict_cache_to_cap,
                               extract_pdf_file_url, is_pdf_file_url)
@@ -358,11 +358,15 @@ def _bearer_token(request: Request) -> str:
     return ""
 
 
-def _user_context(request_token: str) -> tuple:
+def _user_context(request_token: str, *, consume: bool = True) -> tuple:
     """Authorize an account token and consume one daily message.
 
     Returns (db, user). Raises 503/401/402 (via HTTPException) when the
     database is down, the token is invalid, or the daily quota is used up.
+
+    Étape 60 : avec consume=False, la session est validée mais le
+    quota n'est ni consommé ni exigé — réservé aux messages que la
+    couche conversation répond localement (salutations, aide…).
     """
     if not _DB_AVAILABLE:
         raise HTTPException(status_code=503, detail="Base de données indisponible.")
@@ -371,13 +375,14 @@ def _user_context(request_token: str) -> tuple:
         user = auth.get_user_by_token(db, request_token)
         if user is None:
             raise HTTPException(status_code=401, detail="Session invalide ou expirée.")
-        try:
-            auth.consume_message(db, user)
-        except auth.QuotaExceeded:
-            raise HTTPException(
-                status_code=402,
-                detail=f"Quota quotidien atteint ({auth.DAILY_QUOTA} messages). Revenez demain.",
-            )
+        if consume:
+            try:
+                auth.consume_message(db, user)
+            except auth.QuotaExceeded:
+                raise HTTPException(
+                    status_code=402,
+                    detail=f"Quota quotidien atteint ({auth.DAILY_QUOTA} messages). Revenez demain.",
+                )
         return db, user
     except Exception:
         db.close()
@@ -1032,7 +1037,11 @@ def chat(request: ChatRequest, http_request: Request):
 
     db, user = (None, None)
     if request.token:
-        db, user = _user_context(request.token)
+        # Étape 60 : un message répondu localement (salutation,
+        # aide…) ne consomme pas le quota quotidien.
+        db, user = _user_context(
+            request.token, consume=not is_local_only(request.message)
+        )
         try:
             reply, sources = answer(
                 request.message,
@@ -1077,7 +1086,10 @@ def chat_stream(request: ChatRequest, http_request: Request):
 
     db, user = (None, None)
     if request.token:
-        db, user = _user_context(request.token)
+        # Étape 60 : même règle qu'en non-flux — le local est gratuit.
+        db, user = _user_context(
+            request.token, consume=not is_local_only(request.message)
+        )
 
     def generate():
         # Accumulated here so the log records the answer that was actually

@@ -911,7 +911,9 @@ input, textarea { font-family: var(--sans); }
 }
 .pdf-page-scroll {
   flex: 1; min-height: 0;
-  overflow-y: auto; -webkit-overflow-scrolling: touch;
+  /* Étape 60 : défilement dans les deux sens pour déplacer la
+     page agrandie (zoom de lecture à 200 %). */
+  overflow: auto; -webkit-overflow-scrolling: touch;
 }
 .pdf-page-img { display: block; width: 100%; height: auto; }
 .pdf-page-msg {
@@ -1379,7 +1381,10 @@ input, textarea { font-family: var(--sans); }
 .login-input {
   width: 100%; border: 1.5px solid var(--line);
   border-radius: var(--radius); background: #f8fafc;
-  font: 500 14px var(--sans); color: var(--ink);
+  /* Étape 60 : 16 px minimum — en dessous, iOS zoome tout seul
+     dès que le champ reçoit le focus (et ce champ a l'autofocus :
+     l'app s'ouvrait « un peu zoomée » sur téléphone). */
+  font: 500 16px var(--sans); color: var(--ink);
   padding: 10px 13px; outline: none;
   transition: border-color .18s, box-shadow .18s;
 }
@@ -2492,6 +2497,11 @@ input, textarea { font-family: var(--sans); }
      16px pour éviter le zoom automatique d'iOS. */
   .chat-history-bar { max-height: 52dvh; }
   .chat-history-search { font-size: 16px; }
+  /* Étape 60 — filet anti-zoom iOS : sur téléphone, TOUT champ
+     sous 16 px déclenche le zoom automatique d'iOS au focus.
+     La règle couvre les champs actuels et futurs (recherche de
+     la barre latérale en 12,5 px comprise). */
+  input, select, textarea { font-size: 16px !important; }
   .chat-history-delete { opacity: 1; }
   /* Étape Mobile — tableaux : les cellules gardent leur
      largeur naturelle, le cadre défile (voir .md-table-wrap)
