@@ -51,10 +51,20 @@ def _fold(text: str) -> str:
 
 METRIC_ALIASES: dict[str, list[str]] = {
     # ── Revenue ───────────────────────────────────────────────────────────
+    # Étape 54 : les alias nus « ventes » et « sales » ont été
+    # RETIRÉS. Cas réel (COSUMAR 2024, rapport de gestion,
+    # p.104) : une ligne « Ventes de sucre » (9 428 millions)
+    # devenait le chiffre d'affaires de la société, alors que
+    # le vrai total (10 238,6) existe dans les comptes
+    # consolidés. « Ventes de… » nomme une ligne de produit ou
+    # une composante (ventes de marchandises, ventes de biens
+    # et services) — jamais le total, qui s'appelle toujours
+    # « Chiffre d'affaires » dans un CPC marocain. Précision
+    # d'abord : un alias trop large empoisonne en silence.
     "revenue": [
         "chiffre d'affaires", "chiffre d affaires", "ca net", "ca consolide",
         "revenus", "recettes", "produit net", "total produits",
-        "ventes", "turnover", "revenue", "sales", "net revenue", "total revenue",
+        "turnover", "revenue", "net revenue", "total revenue",
         "produits d exploitation", "produits operationnels",
     ],
     "net_banking_income": [
@@ -422,6 +432,19 @@ def normalize_metric_name(raw_label: str) -> str | None:
     # « Autres produits d'exploitation » n'est pas le chiffre
     # d'affaires : c'est une ligne résiduelle du CPC.
     if folded.startswith(("tresorerie passif", "autres produits")):
+        return None
+
+    # Étape 54, suite : un libellé qui commence par « ventes
+    # de » est un FLUX de vente — une ligne de produit ou une
+    # composante du CPC — jamais un stock et jamais le
+    # chiffre d'affaires total. Cas réel (COSUMAR 2024) :
+    # « Ventes de marchandises » tombait sur l'alias
+    # « marchandises » de l'inventaire : une vente devenait
+    # un stock. Même famille que le garde de l'Étape 32
+    # ci-dessous (un flux n'est pas un stock), appliquée dès
+    # l'entrée du libellé.
+    if folded.startswith(("ventes de", "ventes des", "vente de",
+                            "sales of")):
         return None
 
     found = _match_label(folded)

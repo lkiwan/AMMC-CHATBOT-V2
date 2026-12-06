@@ -218,6 +218,56 @@ def _is_transition_page(page_text: str) -> bool:
     return any(marker in folded for marker in _TRANSITION_PAGE_MARKERS)
 
 
+# Étape 54 : les pages de PÉRIMÈTRE PARTIEL présentent les
+# chiffres d'un SOUS-ENSEMBLE de la société — les filiales
+# agrégées, une activité, un périmètre social partiel — avec
+# les mêmes libellés que les états du groupe. Cas réel
+# (COSUMAR RFA 2024, p.106, moitié gauche d'une double
+# page) : « 5.4 - Résultats sociaux agrégés filiales » —
+# chiffre d'affaires 756,3 et « Résultat net −72,8 » (la
+# perte des filiales) ; la moitié droite de la même feuille
+# porte les comptes consolidés (résultat net 850,3). La
+# ligne des filiales a été lue par la lecture par TABLEAUX
+# — qui n'avait aucune porte de page — puis a gagné le rang
+# à confiance égale grâce à la préférence « rapport
+# d'origine » : la plateforme servait −72,8 comme le
+# résultat net de COSUMAR.
+_PARTIAL_SCOPE_PAGE_MARKERS = (
+    "agreges filiales",
+    "resultats sociaux agreges",
+    "resultats des filiales",
+    "comptes agreges des filiales",
+)
+
+
+def _is_partial_scope_page(page_text: str) -> bool:
+    """La page présente-t-elle un périmètre partiel (les
+    filiales agrégées…) plutôt que la société elle-même ?
+    (voir le commentaire ci-dessus)"""
+    if not page_text:
+        return False
+    folded = _fold(page_text)
+    return any(marker in folded for marker in _PARTIAL_SCOPE_PAGE_MARKERS)
+
+
+def _is_annex_page(page_text: str) -> bool:
+    """Étape 54 — la page est-elle une ANNEXE, au sens large :
+    ventilation par pôle/secteur (Étape 51), transition
+    (Étape 52) ou périmètre partiel (ci-dessus) ? Ces pages
+    ne portent jamais les états de la société elle-même :
+    leurs totaux vivent dans les vrais états du même
+    rapport. Depuis l'Étape 54, _process_page les ignore
+    ENTIÈREMENT — lecture par tableaux comprise, car c'est
+    elle qui a lu les deux poisons COSUMAR 2024 alors que
+    les exclusions ne fermaient que les lectures de
+    secours."""
+    return (
+        _is_breakdown_page(page_text)
+        or _is_transition_page(page_text)
+        or _is_partial_scope_page(page_text)
+    )
+
+
 def _is_spread_page(page) -> bool:
     """Étape 48 : la page est-elle une DOUBLE PAGE (deux pages
     A4 côte à côte dans une seule page PDF, format A3
@@ -460,6 +510,12 @@ class FinancialExtractor:
 
         # Detect page-level unit from header text (first 200 chars)
         page_text = page.extract_text() or ""
+        # Étape 54 : une page d'annexe (ventilation, transition,
+        # périmètre partiel) est ignorée ENTIÈREMENT — voir
+        # _is_annex_page. Avant cette étape, l'exclusion ne
+        # fermait que les lectures de secours plus bas.
+        if _is_annex_page(page_text):
+            return []
         header_text = page_text[:300]
         context_unit, _ = detect_unit(header_text)
         # Étape 29 : l'unité de page ne sert qu'à donner l'ÉCHELLE
@@ -477,9 +533,7 @@ class FinancialExtractor:
         results = self._metrics_from_tables(
             tables, page_idx, page_text, context_unit, "table")
         if not results and _is_statement_page(page_text) \
-                and not _is_spread_page(page) \
-                and not _is_breakdown_page(page_text) \
-                and not _is_transition_page(page_text):
+                and not _is_spread_page(page):
             # Étape 45 : la page n'a donné AUCUN indicateur avec
             # la stratégie « lignes » — cas réel : le compte de
             # résultat consolidé IFRS de COSUMAR 2022 (p.88), sans
