@@ -309,18 +309,131 @@ def _history_context(history):
 
 
 def _effective_context(question, company, year, history):
-    """La société et l'année EFFECTIVES d'une question, par
-    priorité : (1) écrites dans la question, (2) héritées de la
-    conversation (Étapes 42/43), (3) sélection de la barre
-    latérale. C'est la règle « ce qui est écrit gagne » de
-    l'Étape 19, étendue à la continuité. Renvoie aussi
-    l'indicateur hérité (pour « Et pour CIH ? » après une
-    question sur le résultat net)."""
+    """La société et l'année EFFECTIVES d'une question.
+
+    Étape 69 — la priorité change, sur la règle d'Omar : « ce
+    que je vois en haut est ce qui sera répondu ». Avant :
+    (1) écrit, (2) hérité de la conversation, (3) sélection —
+    donc après un changement de société dans la barre latérale,
+    l'ANCIENNE société de la conversation gagnait sur la
+    sélection (vu en vrai le 6 décembre : Wafa Assurance 2025
+    sélectionnée, question « Chiffre d'affaires », réponse CIH
+    Bank 2024 héritée du fil). Maintenant :
+    (1) la société ÉCRITE dans la question gagne toujours ;
+    (2) sinon la SÉLECTION gagne — et elle COUPE l'héritage
+        d'une autre société (société et, par défaut, année) ;
+    (3) l'héritage ne sert que sans sélection, ou pour les
+        emplacements que ni l'écrit ni la sélection ne donnent.
+    L'année suit la même logique : écrite d'abord ; pour une
+    société nommée, l'année de la DERNIÈRE question (la règle de
+    transformation : on ne change que ce qui est dit) ; pour la
+    sélection, son année avant celle du fil.
+    Renvoie aussi l'indicateur hérité (pour « Et pour CIH ? »
+    après une question sur le résultat net)."""
     prev_company, prev_year, prev_metric = _history_context(history)
-    eff_company = _resolve_company(question, None) or prev_company or company
+    written_company = _resolve_company(question, None)
     q_year = _resolve_year(question, None)
-    eff_year = q_year if q_year is not None else (prev_year or year)
+    if written_company:
+        eff_company = written_company
+        eff_year = q_year if q_year is not None else (prev_year or year)
+    elif company:
+        eff_company = company
+        eff_year = q_year if q_year is not None else (year or prev_year)
+    else:
+        eff_company = prev_company
+        eff_year = q_year if q_year is not None else (prev_year or year)
     return eff_company, eff_year, prev_metric
+
+
+def _companies_in(question: str) -> set[str]:
+    """Toutes les sociétés NOMMÉES dans la question (ensemble des
+    normalisées) — sert à reconnaître une comparaison, là où
+    _resolve_company ne rend que la première."""
+    global _COMPANY_INDEX
+    if _COMPANY_INDEX is None:
+        _COMPANY_INDEX = _build_company_index()
+    folded = _fold(question)
+    return {
+        _COMPANY_INDEX[token]
+        for token in re.findall(r'\b\w+\b', folded)
+        if token in _COMPANY_INDEX
+    }
+
+
+def _company_display_name(normalized: str | None) -> str | None:
+    """Le nom affiché d'une société normalisée, depuis les
+    métadonnées du scraper (la même source que l'index)."""
+    if not normalized:
+        return None
+    for m in _get_scraper_meta().values():
+        if m.get("company_normalized") == normalized:
+            return m.get("company") or normalized
+    return normalized
+
+
+# Les libellés français des indicateurs, pour régénérer une
+# question complète depuis ses emplacements (mêmes libellés que
+# les tableaux d'états, api/statement_tables.py). Un indicateur
+# absent d'ici ne régénère rien : pas de question fabriquée.
+_METRIC_QUESTION_LABELS = {
+    "revenue": "chiffre d'affaires",
+    "net_income": "résultat net",
+    "net_income_group_share": "résultat net part du groupe",
+    "operating_income": "résultat d'exploitation",
+    "total_assets": "total de l'actif",
+    "total_liabilities": "total du passif",
+    "equity": "capitaux propres",
+    "cash": "trésorerie",
+    "debt": "dette",
+    "ebitda": "excédent brut d'exploitation",
+    "gross_margin": "marge brute",
+    "operating_cash_flow": "flux de trésorerie d'exploitation",
+    "dividends": "dividendes",
+}
+
+
+def resolve_context(question, company, year, history):
+    """Étape 69 — le contexte EFFECTIF d'une question, exposé au
+    client dans la réponse : société (normalisée + nom affiché),
+    année, indicateur, type, et la question complète réellement
+    traitée quand un héritage a rempli un emplacement (un suivi
+    « et CIH ? » devient « Quel est le résultat net de CIH Bank
+    en 2024 ? »). Le client s'en sert pour afficher le vrai
+    couple en haut et ranger l'échange dans la conversation du
+    couple — le serveur décide, le client affiche."""
+    from extraction.vocabulary import normalize_metric_name
+
+    eff_company, eff_year, eff_metric = _effective_context(
+        question, company, year, history
+    )
+    years = eff_year if isinstance(eff_year, list) else [eff_year]
+    named = _companies_in(question)
+    q_year = _resolve_year(question, None)
+    kind = (
+        "comparison"
+        if len(named) >= 2 or (isinstance(q_year, list) and len(q_year) >= 2)
+        else "direct"
+    )
+    asked = None
+    written_metric = normalize_metric_name(question)
+    complete = (
+        _resolve_company(question, None) is not None
+        and q_year is not None
+        and written_metric is not None
+    )
+    if not complete and eff_company and eff_metric and years and years[0]:
+        label = _METRIC_QUESTION_LABELS.get(eff_metric)
+        name = _company_display_name(eff_company)
+        if label and name:
+            asked = f"Quel est le {label} de {name} en {years[0]} ?"
+    return {
+        "company": eff_company,
+        "company_name": _company_display_name(eff_company),
+        "year": str(years[0]) if years and years[0] else None,
+        "metric": eff_metric,
+        "kind": kind,
+        "asked_question": asked,
+    }
 
 
 def load_store() -> chromadb.Collection | None:

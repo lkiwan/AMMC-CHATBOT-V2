@@ -71,7 +71,7 @@ from api.analytics import (append_event, get_anon_convos, get_deep, get_summary,
 
 from extraction.build_index import (build_index, find_pdfs, iter_reports,
                                     load_registry, load_scraper_meta)
-from api.chat import answer, answer_stream_tokens, invalidate, is_local_only, load_store
+from api.chat import answer, answer_stream_tokens, invalidate, is_local_only, load_store, resolve_context
 from api.suggest import suggest_questions
 from api.pdf_resolver import (cache_key_for, evict_cache_to_cap,
                               extract_pdf_file_url, is_pdf_file_url)
@@ -1075,7 +1075,15 @@ def chat(request: ChatRequest, http_request: Request):
             _log_question(request, http_request, started, None, error=f"{type(exc).__name__}: {exc}")
             raise
     _log_question(request, http_request, started, sources, reply)
-    return {"role": "assistant", "content": reply, "sources": sources}
+    # Étape 69 : le contexte effectif part dans la réponse — le
+    # client affiche le vrai couple et range l'échange sous lui.
+    ctx = resolve_context(
+        request.message, request.company, request.year, request.history
+    )
+    return {
+        "role": "assistant", "content": reply, "sources": sources,
+        "context": ctx, "asked_question": ctx["asked_question"],
+    }
 
 
 @app.post("/api/chat/stream")
@@ -1097,6 +1105,12 @@ def chat_stream(request: ChatRequest, http_request: Request):
         parts: list[str] = []
         sources: list | None = None
         error = ""
+        # Étape 69 : le contexte effectif, calculé avant le flux
+        # (mêmes fonctions pures que celles du flux : même résultat),
+        # part avec l'événement final.
+        ctx = resolve_context(
+            request.message, request.company, request.year, request.history
+        )
         try:
             for token, srcs in answer_stream_tokens(
                 request.message,
@@ -1111,7 +1125,7 @@ def chat_stream(request: ChatRequest, http_request: Request):
                     yield f"data: {json.dumps({'token': token})}\n\n"
                 if srcs is not None:
                     sources = srcs
-                    yield f"data: {json.dumps({'done': True, 'sources': sources})}\n\n"
+                    yield f"data: {json.dumps({'done': True, 'sources': sources, 'context': ctx, 'asked_question': ctx['asked_question']})}\n\n"
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
             raise
