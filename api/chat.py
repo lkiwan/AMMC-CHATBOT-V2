@@ -727,12 +727,12 @@ def answer_stream(
     else:
         direct = ratio_comparison_answer(
             question, eff_year
+        ) or interpretation_answer(
+            question, eff_company, eff_year, metric_hint=eff_metric
         ) or ratio_answer(
             question, eff_company, eff_year
         ) or bfr_answer(
             question, eff_company, eff_year
-        ) or interpretation_answer(
-            question, eff_company, eff_year, metric_hint=eff_metric
         ) or presentation_answer(
             question, eff_company, eff_year
         ) or comparison_answer(question, eff_year) or metric_answer(
@@ -807,12 +807,12 @@ def answer_stream_tokens(
     else:
         direct = ratio_comparison_answer(
             question, eff_year
+        ) or interpretation_answer(
+            question, eff_company, eff_year, metric_hint=eff_metric
         ) or ratio_answer(
             question, eff_company, eff_year
         ) or bfr_answer(
             question, eff_company, eff_year
-        ) or interpretation_answer(
-            question, eff_company, eff_year, metric_hint=eff_metric
         ) or presentation_answer(
             question, eff_company, eff_year
         ) or comparison_answer(question, eff_year) or metric_answer(

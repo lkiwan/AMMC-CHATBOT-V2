@@ -54,6 +54,13 @@ _EVAL_MARKERS = (
     "comment a evolue", "a augmente", "a baisse", "a progresse",
     "a recule", "en hausse", "en baisse",
     "bonne dynamique", "mauvaise dynamique",
+    # Étape 55 : les formes inversées « est-elle bonne ? »,
+    # « est-il bon ? » — la question réelle d'Omar sur les
+    # marges était exactement de cette forme, et aucun
+    # marqueur ne la reconnaissait (« est ce une bonne »
+    # suppose le « ce » que l'inversion n'a pas).
+    "est elle bonne", "est elle bon", "est il bon",
+    "est il bonne", "est elle mauvaise", "est il mauvais",
 )
 
 # Les indicateurs de RÉSULTAT : leur niveau (bénéfice ou
@@ -225,9 +232,20 @@ def interpretation_answer(question, company_normalized, year=None,
     if not any(marker in folded for marker in _EVAL_MARKERS):
         return None
     metric = normalize_metric_name(question) or metric_hint
-    if metric is None:
-        return None
     try:
+        # Étape 55 : une question d'évaluation sur une MARGE
+        # reçoit le double verdict (niveau + tendance) —
+        # avant l'Étape 55, la couche des ratios servait le
+        # pourcentage sec et cette couche ne voyait jamais la
+        # question (voir _detect_margin).
+        margin = _detect_margin(question)
+        if margin is not None:
+            if len(da._companies_in_question(question)) >= 2:
+                return None  # comparaison : une autre couche
+            return _build_margin(
+                company_normalized, margin, da._wanted_year(year))
+        if metric is None:
+            return None
         return _build(company_normalized, metric, da._wanted_year(year))
     except Exception as exc:  # base éteinte, table absente, etc.
         print(f"[interprétation] indisponible ({type(exc).__name__}: {exc})")
@@ -310,5 +328,190 @@ def _build(company_normalized, metric, wanted):
             f"d'investissement."
         )
         return text, [src1, src0]
+    finally:
+        db.close()
+
+
+# ── Étape 55 : le double verdict des marges ──────────────────
+# Une marge (nette, brute, d'exploitation) ne se juge ni comme
+# un montant — son signe seul ne dit pas si elle est bonne —
+# ni comme une croissance : elle bouge en POINTS, pas en %.
+# Le verdict est donc DOUBLE, et ses deux moitiés sont dites
+# séparément, jamais fondues en un seul mot :
+# 1. le NIVEAU — le signe d'abord (une marge négative est une
+#    perte, quel que soit le secteur), puis la position par
+#    rapport à la médiane du secteur la même année. Il
+#    n'existe pas de seuil universel : 8 % est excellent dans
+#    l'agroalimentaire et faible ailleurs — seul le secteur
+#    situe le niveau, avec au moins 3 pairs (sinon on ne
+#    situe pas) ;
+# 2. la TENDANCE — la variation en points contre l'année
+#    précédente, avec la discipline du signe de l'Étape 46 :
+#    une marge qui remonte en restant négative s'améliore,
+#    mais elle reste une perte.
+# Avant cette étape, « la marge nette de X est-elle bonne ? »
+# était servie par la couche des ratios (Étape 26) avec le
+# pourcentage sec : aucun jugement. La détection des marges
+# réutilise celle des ratios ; le calcul aussi (_ratio_value).
+
+_LEVEL_TOLERANCE_PTS = 0.5  # écart à la médiane (points) pour situer
+_TREND_STABLE_PTS = 0.1     # variation (points) sous laquelle : stable
+
+
+def _detect_margin(question):
+    """Le ratio « marge » demandé par la question (nette,
+    brute ou d'exploitation), ou None — la détection est
+    celle des ratios (Étape 26), restreinte aux marges."""
+    from api.ratios import _detect_ratio
+
+    detected = _detect_ratio(question)
+    if detected is None:
+        return None
+    label, _nums, _dens, fmt = detected
+    if fmt != "pct" or not label.startswith("Marge"):
+        return None
+    return detected
+
+
+def _sector_margin_benchmark(db, company_normalized, num_c, den_c, year):
+    """Étape 55 — le niveau du secteur : la médiane de la
+    MÊME marge, la même année, chez les pairs du même
+    secteur (au moins 3, années d'ingrédients non suspectes
+    uniquement — même prudence que l'Étape 49). Rend
+    (secteur, médiane en fraction, nombre de pairs) ou
+    None."""
+    import statistics
+
+    from api.ratios import _operand_rows, _ratio_value, _suspect_years
+
+    sector, peers = _sector_peers(company_normalized)
+    if not sector or len(peers) < 3:
+        return None
+    values = []
+    for peer in peers:
+        pco = (db.query(Company)
+               .filter(Company.normalized_name == peer).first())
+        if pco is None:
+            continue
+        _n, num_rows = _operand_rows(db, pco, num_c)
+        _d, den_rows = _operand_rows(db, pco, den_c)
+        if year in (_suspect_years(num_rows) | _suspect_years(den_rows)):
+            continue
+        got = _ratio_value(db, pco, num_c, den_c, year)
+        if got is not None:
+            values.append(got[0])
+    if len(values) < 3:
+        return None
+    return sector, statistics.median(values), len(values)
+
+
+def _margin_level(m1, bench):
+    """La moitié NIVEAU du double verdict (voir l'en-tête) :
+    le signe d'abord, la position dans le secteur ensuite."""
+    if m1 < 0:
+        return "négatif — la marge est en perte, quel que soit le secteur"
+    if m1 == 0:
+        return "à l'équilibre — ni gain ni perte"
+    if bench is None:
+        return ("positif — pas assez de pairs pour situer ce "
+                "niveau dans son secteur")
+    _sector, median, _n = bench
+    gap_pts = (m1 - median) * 100
+    if gap_pts > _LEVEL_TOLERANCE_PTS:
+        return "élevé pour son secteur"
+    if gap_pts < -_LEVEL_TOLERANCE_PTS:
+        return "faible pour son secteur"
+    return "dans la norme de son secteur"
+
+
+def _margin_trend(m1, m0):
+    """La moitié TENDANCE du double verdict : la variation
+    en points, avec la discipline du signe."""
+    delta_pts = (m1 - m0) * 100
+    f = da._fmt(round(abs(delta_pts), 1))
+    if abs(delta_pts) < _TREND_STABLE_PTS:
+        return "stable par rapport à l'an passé"
+    if delta_pts > 0:
+        if m1 < 0:
+            return (f"en amélioration de {f} points, mais la "
+                    f"marge reste négative")
+        if m0 < 0:
+            return (f"en retour positif (+{f} points) après une "
+                    f"année négative")
+        return f"en amélioration de {f} points"
+    if m1 < 0:
+        return f"en dégradation de {f} points — la perte s'aggrave"
+    return f"en recul de {f} points"
+
+
+def _build_margin(company_normalized, detected, wanted):
+    """Le double verdict d'une marge pour une société et une
+    année : les deux valeurs, la variation en points, le
+    repère secteur du niveau, et le verdict en deux moitiés.
+    None si un ingrédient manque, si l'année précédente
+    n'existe pas (pas de tendance, pas de jugement) ou si
+    une année d'ingrédient est suspecte."""
+    from api.ratios import (
+        _fmt_ratio,
+        _operand_rows,
+        _ratio_value,
+        _suspect_years,
+    )
+
+    label, num_c, den_c, _fmt = detected
+    db = SessionLocal()
+    try:
+        company = (
+            db.query(Company)
+            .filter(Company.normalized_name == company_normalized)
+            .first()
+        )
+        if company is None:
+            return None
+        _n, num_rows = _operand_rows(db, company, num_c)
+        _d, den_rows = _operand_rows(db, company, den_c)
+        suspects = _suspect_years(num_rows) | _suspect_years(den_rows)
+        common = sorted(set(num_rows) & set(den_rows))
+        year = wanted if wanted is not None else (
+            max(common) if common else None)
+        if year is None or year in suspects or (year - 1) in suspects:
+            return None
+        got1 = _ratio_value(db, company, num_c, den_c, year)
+        got0 = _ratio_value(db, company, num_c, den_c, year - 1)
+        if got1 is None or got0 is None:
+            return None
+        m1, num1, den1 = got1
+        m0, num0, den0 = got0
+        bench = _sector_margin_benchmark(
+            db, company_normalized, num_c, den_c, year)
+        delta_pts = (m1 - m0) * 100
+        level = _margin_level(m1, bench)
+        trend = _margin_trend(m1, m0)
+        bench_line = ""
+        if bench is not None:
+            sector, median, n_peers = bench
+            bench_line = (
+                f"- Repère secteur ({sector}) : médiane des pairs "
+                f"à {_fmt_ratio(median, 'pct')} ({n_peers} sociétés).\n"
+            )
+        sources: list[dict] = []
+        for row in (num1, den1, num0, den0):
+            s = da._source_for(db, company, row)
+            if s not in sources:
+                sources.append(s)
+        text = (
+            f"**Interprétation — {label.lower()} de {company.name} "
+            f"en {year}** (calculée par le programme)\n\n"
+            f"- {year} : {_fmt_ratio(m1, 'pct')}\n"
+            f"- {year - 1} : {_fmt_ratio(m0, 'pct')}\n"
+            f"- Variation : {da._fmt(round(delta_pts, 1))} points\n"
+            f"{bench_line}\n"
+            f"**Verdict : niveau {level} ; tendance {trend}.**\n\n"
+            f"Chiffres extraits des rapports annuels — base "
+            f"structurée, ratios calculés par le programme. "
+            f"Jugement descriptif du passé, pas un conseil "
+            f"d'investissement."
+        )
+        return text, sources
     finally:
         db.close()
