@@ -81,18 +81,21 @@ function historyTitle(item) {
   return first.length > 90 ? first.slice(0, 90) + "…" : first;
 }
 
-// La date lisible d'un élément : « Aujourd'hui · 14:32 »,
-// « Hier · 09:15 », « 12 nov. · 18:03 » — avant, seule l'heure
-// s'affichait, impossible de distinguer les jours.
-function historyDateLabel(ts) {
+// Le jour d'un élément, pour grouper la liste comme les
+// autres chatbots : « Aujourd'hui », « Hier », « 12 novembre ».
+function historyDayLabel(ts) {
   const d = new Date(ts);
   const now = new Date();
-  const time = d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
-  if (d.toDateString() === now.toDateString()) return `Aujourd'hui · ${time}`;
+  if (d.toDateString() === now.toDateString()) return "Aujourd'hui";
   const yest = new Date(now);
   yest.setDate(now.getDate() - 1);
-  if (d.toDateString() === yest.toDateString()) return `Hier · ${time}`;
-  return `${d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" })} · ${time}`;
+  if (d.toDateString() === yest.toDateString()) return "Hier";
+  return d.toLocaleDateString("fr-FR", { day: "numeric", month: "long" });
+}
+
+// L'heure d'un élément (« 15:07 »), affichée dans sa ligne.
+function historyTime(ts) {
+  return new Date(ts).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
 }
 
 // Le nombre d'échanges d'une conversation (ses questions).
@@ -224,7 +227,6 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
   // Persistent Q&A history — survives new sessions and company/year changes
   const [qaHistory, setQaHistory] = useState(loadHistory);
   const [showHistory, setShowHistory] = useState(false);
-  const [expandedKey, setExpandedKey] = useState(null);
   // Étape Conversations : l'identifiant de la conversation en
   // cours (une nouvelle à chaque session et chaque changement
   // de contexte), et la recherche dans l'historique.
@@ -283,7 +285,6 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
   const clearHistory = () => {
     setQaHistory([]);
     setShowHistory(false);
-    setExpandedKey(null);
     if (isUser) deleteHistory().catch(() => {});
   };
 
@@ -299,7 +300,6 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     // prochains échanges mettront à jour son entrée existante.
     setConversationId(item.conversationId || newConversationId());
     setShowHistory(false);
-    setExpandedKey(null);
     setError(null);
     setTimeout(() => {
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -314,6 +314,16 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     if (!q) return true;
     return foldFr(`${historyTitle(item)} ${item.companyName || ""}`).includes(q);
   });
+
+  // …puis groupées par jour, comme les autres chatbots :
+  // « Aujourd'hui », « Hier », puis la date.
+  const historyGroups = [];
+  for (const item of visibleHistory) {
+    const label = historyDayLabel(item.timestamp);
+    const last = historyGroups[historyGroups.length - 1];
+    if (last && last.label === label) last.items.push(item);
+    else historyGroups.push({ label, items: [item] });
+  }
 
   // Pendant la frappe : après 200 ms de pause, on demande les
   // suggestions au serveur, complétées par les questions de
@@ -693,7 +703,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
           <div className="chat-history-header">
             <button
               className="chat-history-toggle"
-              onClick={() => { setShowHistory((v) => !v); setExpandedKey(null); }}
+              onClick={() => setShowHistory((v) => !v)}
             >
               <svg viewBox="0 0 16 16" fill="none" width="13" height="13">
                 <path d="M8 3v5l3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
@@ -732,94 +742,55 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                   Aucune conversation ne correspond à « {historyQuery} ».
                 </p>
               )}
-              {visibleHistory.map((item) => {
-                const key = historyKey(item);
-                const expanded = expandedKey === key;
-                const count = exchangeCount(item);
-                return (
-                <div key={key} className={`chat-history-item${expanded ? " expanded" : ""}`}>
-                  <div className="chat-history-item-row">
-                    <button
-                      className="chat-history-item-head"
-                      onClick={() => setExpandedKey(expanded ? null : key)}
-                    >
-                      <div className="chat-history-item-meta">
-                        {item.companyName && (
-                          <span className="chat-history-badge">{item.companyName}{item.year ? ` · ${item.year}` : ""}</span>
-                        )}
-                        {count > 1 && (
-                          <span className="chat-history-badge count">{count} échanges</span>
-                        )}
-                        <span className="chat-history-time">
-                          {historyDateLabel(item.timestamp)}
-                        </span>
-                      </div>
-                      <p className="chat-history-question">
-                        {historyTitle(item)}
-                      </p>
-                      <svg
-                        viewBox="0 0 16 16" fill="none" width="11" height="11"
-                        className="chat-history-chevron"
-                        style={{ transform: expanded ? "rotate(180deg)" : "rotate(0deg)" }}
-                      >
-                        <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-                      </svg>
-                    </button>
-                    <button
-                      className="chat-history-delete"
-                      title="Supprimer"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        // Étape Conversations : pour un compte, la
-                        // suppression part au serveur — avant, elle
-                        // ne touchait que l'affichage et l'élément
-                        // réapparaissait au rechargement.
-                        if (isUser && item.id) {
-                          deleteHistoryItem(item.id).catch(() => {});
-                        }
-                        setQaHistory((h) => h.filter((x) => x !== item));
-                        if (expanded) setExpandedKey(null);
-                      }}
-                    >
-                      <svg viewBox="0 0 16 16" fill="none" width="12" height="12">
-                        <path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
-                      </svg>
-                    </button>
-                  </div>
-
-                  {expanded && (
-                    <div className="chat-history-item-body">
-                      <div className="chat-history-answer">
-                        <Markdown>{item.answer}</Markdown>
-                      </div>
-                      <div className="chat-history-actions">
+              {historyGroups.map((group) => (
+                <React.Fragment key={group.label}>
+                  <div className="chat-history-group">{group.label}</div>
+                  {group.items.map((item) => {
+                    const key = historyKey(item);
+                    const count = exchangeCount(item);
+                    const meta = [
+                      item.companyName
+                        ? item.companyName + (item.year ? ` · ${item.year}` : "")
+                        : null,
+                      count > 1 ? `${count} échanges` : null,
+                      historyTime(item.timestamp),
+                    ].filter(Boolean).join(" · ");
+                    const active =
+                      !!item.conversationId && item.conversationId === conversationId;
+                    return (
+                      <div key={key} className={`chat-history-row${active ? " active" : ""}`}>
                         <button
-                          className="chat-history-continue"
+                          className="chat-history-row-main"
                           onClick={() => restoreConversation(item)}
+                          title={historyTitle(item)}
                         >
-                          <svg viewBox="0 0 16 16" fill="none" width="11" height="11">
-                            <path d="M2 8h10M8 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-                          </svg>
-                          Continuer cette conversation
+                          <span className="chat-history-row-title">{historyTitle(item)}</span>
+                          <span className="chat-history-row-meta">{meta}</span>
                         </button>
                         <button
-                          className="chat-history-reask"
-                          onClick={() => {
-                            setInput(item.question);
-                            if (textRef.current) {
-                              textRef.current.focus();
-                              setTimeout(grow, 0);
+                          className="chat-history-delete"
+                          title="Supprimer"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            // Pour un compte, la suppression part
+                            // au serveur — un simple filtre
+                            // d'affichage laissait l'élément
+                            // réapparaître au rechargement.
+                            if (isUser && item.id) {
+                              deleteHistoryItem(item.id).catch(() => {});
                             }
+                            setQaHistory((h) => h.filter((x) => x !== item));
                           }}
                         >
-                          Reposer seule →
+                          <svg viewBox="0 0 16 16" fill="none" width="12" height="12">
+                            <path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                          </svg>
                         </button>
                       </div>
-                    </div>
-                  )}
-                </div>
-                );
-              })}
+                    );
+                  })}
+                </React.Fragment>
+              ))}
             </div>
           )}
         </div>
