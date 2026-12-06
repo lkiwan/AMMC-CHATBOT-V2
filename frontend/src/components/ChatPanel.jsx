@@ -196,7 +196,7 @@ function loadHistory() {
   }
 }
 
-export default function ChatPanel({ company, companyName, year, sector, onOpenSource, isDemo, userToken = "", pdfOpen, onTogglePdf }) {
+export default function ChatPanel({ company, companyName, year, sector, onOpenSource, isDemo, userToken = "", pdfOpen, onTogglePdf, isMobile = false, onPdfSignal }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -496,6 +496,17 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
             if (cited?.url) {
               onOpenSource(cited);
               if (!pdfOpen) onTogglePdf?.();
+              if (isMobile) onPdfSignal?.();
+            } else if (isMobile && sources?.[0]?.url) {
+              // Étape Mobile : sur téléphone, l'écran demandé par
+              // Omar — la réponse s'affiche, puis le PDF complet
+              // surgit du côté et le bouton PDF s'allume comme un
+              // signal. Sans citation précise, on ouvre la
+              // première source DE CETTE réponse : elle parle
+              // forcément de la bonne société.
+              onOpenSource(sources[0]);
+              if (!pdfOpen) onTogglePdf?.();
+              onPdfSignal?.();
             }
             // Étape Conversations : la conversation en cours est
             // MISE À JOUR avec le fil complet — pas une nouvelle
