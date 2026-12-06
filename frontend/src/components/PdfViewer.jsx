@@ -167,7 +167,10 @@ export default function PdfViewer({ source, company, year, onClose, onSourceRead
       {current ? (
         isMobile ? (
           <div className="pdf-page-view">
-            <div className="pdf-page-scroll">
+            <div
+              className="pdf-page-scroll"
+              {...(zoomed ? { "data-no-swipe": "" } : {})}
+            >
               {imgState === "error" ? (
                 <p className="pdf-page-msg">Page illisible pour le moment — réessayez dans un instant.</p>
               ) : imgUrl ? (

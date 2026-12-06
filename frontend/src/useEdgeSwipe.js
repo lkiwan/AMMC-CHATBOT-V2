@@ -13,8 +13,14 @@ const SLOP = 10;          // px of movement before we decide this is a swipe
 /**
  * Edge swipe to toggle the side panels on touch devices.
  *
- *   left edge  -> company menu   (opens on a rightward drag, closes on a leftward one)
- *   right edge -> PDF viewer     (opens on a leftward drag,  closes on a rightward one)
+ * Étape 65 — UN glissement par page, toujours le même : le bord
+ * gauche. Le bord droit n'arme plus rien (endEnabled = false côté
+ * App) : le PDF s'ouvre au toucher (source, bouton PDF), jamais par
+ * un glissement. Chaque page garde donc son seul glissement :
+ *   chat  -> le bord gauche ouvre le menu des sociétés
+ *   menu  -> un drag du panneau vers la gauche le referme
+ *   PDF   -> le bord gauche referme le PDF (App lit la progression
+ *            à l'envers : pdfOwnsLeftEdge)
  *
  * While the finger is down the panels follow it 1:1 (damped) so the gesture
  * feels connected. `progress` is always "openness" 0 -> 1, for both the opening
@@ -34,6 +40,8 @@ export default function useEdgeSwipe({
   onToggleStart,
   onToggleEnd,
   width,
+  startEnabled = true,
+  endEnabled = true,
 }) {
   const [edge, setEdge] = useState(null);
   const [progress, setProgress] = useState(0);
@@ -70,16 +78,29 @@ export default function useEdgeSwipe({
       if (e.pointerType === "mouse") return;   // mouse keeps click/drag behaviour
       if (drag.current) return;                // ignore extra fingers
 
-      const w = window.innerWidth;
-      const fromStart = e.clientX <= EDGE;
-      const fromEnd = e.clientX >= w - EDGE;
-      if (!fromStart && !fromEnd) return;
-
-      // Let genuinely interactive edge widgets (sliders, carousels) win.
+      // Let genuinely interactive widgets win over the edge gestures
+      // (a zoomed PDF page being panned, sliders, carousels).
       const t = e.target;
       if (t && typeof t.closest === "function" && t.closest("[data-no-swipe]")) return;
 
-      const side = fromStart ? "start" : "end";
+      const w = window.innerWidth;
+      const fromStart = e.clientX <= EDGE;
+      const fromEnd = e.clientX >= w - EDGE;
+      // Étape 65 — le menu ouvert se referme par SON propre
+      // glissement : un drag qui part du panneau (ou de son voile) et
+      // repart vers la gauche. Un drag qui part du bord ne peut
+      // jamais atteindre le seuil de fermeture : le doigt est déjà
+      // au bord, il n'a pas la place de reculer.
+      const onOpenPanel =
+        !!startOpen &&
+        t &&
+        typeof t.closest === "function" &&
+        (t.closest("[data-menu-panel]") || t.closest("[data-menu-scrim]"));
+      if (!fromStart && !fromEnd && !onOpenPanel) return;
+
+      const side = fromStart || onOpenPanel ? "start" : "end";
+      if (side === "start" && !startEnabled) return;
+      if (side === "end" && !endEnabled) return;
       drag.current = {
         side,
         wasOpen: side === "start" ? !!startOpen : !!endOpen,
@@ -143,7 +164,7 @@ export default function useEdgeSwipe({
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
     };
-  }, [enabled, startOpen, endOpen, onToggleStart, onToggleEnd, reset]);
+  }, [enabled, startOpen, endOpen, onToggleStart, onToggleEnd, reset, startEnabled, endEnabled]);
 
   // A recognised swipe must not also register as a click. Browsers fire click
   // after a touch gesture, so without this the overlay scrim underneath would
