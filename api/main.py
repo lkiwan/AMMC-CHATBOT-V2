@@ -61,7 +61,7 @@ sys.path.insert(0, str(ROOT))
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -75,6 +75,8 @@ from api.chat import answer, answer_stream_tokens, invalidate, load_store
 from api.suggest import suggest_questions
 from api.pdf_resolver import (cache_key_for, evict_cache_to_cap,
                               extract_pdf_file_url, is_pdf_file_url)
+from api.pdf_pages import render_page_jpeg
+from starlette.concurrency import run_in_threadpool
 from config import (API_TOKEN, CHUNKS_DIR, CORS_ORIGINS, LLM_MODEL, PDFS_DIR,
                     RATE_LIMIT_PER_MIN, RAW_DIR, WATCH_ENABLED)
 from extraction.extract import sanitize_stem
@@ -136,6 +138,7 @@ app.add_middleware(
 
 _CHAT_PATHS = {"/api/chat", "/api/chat/stream"}
 _PDF_PATH = "/api/pdf"
+_PDF_PAGE_PATH = "/api/pdf/page"
 _RATE_HITS: dict[str, deque[float]] = {}
 _RATE_LOCK = threading.Lock()
 
@@ -175,7 +178,7 @@ async def _api_guard(request: Request, call_next):
                 auth = request.headers.get("authorization", "")
                 if auth[:7].lower() == "bearer ":
                     provided = auth[7:].strip()
-                elif request.method == "GET" and request.url.path.rstrip("/") == _PDF_PATH:
+                elif request.method == "GET" and request.url.path.rstrip("/") in (_PDF_PATH, _PDF_PAGE_PATH):
                     provided = request.query_params.get("token", "")
             if not secrets.compare_digest(provided, API_TOKEN):
                 # Someone guessing the API token — record it so a failed
@@ -717,8 +720,30 @@ async def pdf_proxy(request: Request):
     (Content-Length) et lectures par morceaux (Range/206) comprises.
     L'ancien envoi « en flux », sans longueur et sans Range, était
     refusé par la visionneuse PDF d'iOS (cadre blanc, point « ? »).
+    La mécanique vit dans _ensure_pdf_cached, partagée avec le rendu
+    de page en image (Étape 59, /api/pdf/page).
     """
     url = request.query_params.get("url", "")
+    cache_file = await _ensure_pdf_cached(url)
+    return FileResponse(
+        cache_file,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": "inline",
+            "Cache-Control": "public, max-age=3600",
+        },
+    )
+
+
+async def _ensure_pdf_cached(url: str) -> Path:
+    """Amène le vrai fichier PDF d'une adresse AMMC dans le cache disque.
+
+    Étapes : vérifier le domaine, résoudre la PAGE vers son fichier
+    (Étape 57), télécharger le fichier s'il n'est pas déjà en cache
+    (Étape 58). Renvoie le chemin du fichier en cache ; lève une
+    HTTPException honnête (400/502) quand une étape échoue. Partagé
+    par le relais PDF et par le rendu de page en image (Étape 59).
+    """
     if not url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="URL PDF invalide.")
     try:
@@ -728,66 +753,61 @@ async def pdf_proxy(request: Request):
     if not host.endswith("ammc.ma"):
         raise HTTPException(status_code=400, detail="Domaine PDF non autorise.")
 
+    cache_file = _PDF_CACHE_DIR / f"{cache_key_for(url)}.pdf"
+    if cache_file.exists():
+        return cache_file
+
     client = httpx.AsyncClient(
         follow_redirects=True,
         timeout=httpx.Timeout(300.0, connect=20.0),
         headers={"User-Agent": "Mozilla/5.0 (compatible; AMMC-Chatbot/1.0)"},
     )
+    try:
+        # Étape 57 — résoudre la page vers son fichier, si besoin.
+        target = url
+        if not is_pdf_file_url(url):
+            target = _PDF_FILE_CACHE.get(url)
+            if target is None:
+                try:
+                    page = await client.get(url)
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Page AMMC injoignable : {type(exc).__name__}",
+                    )
+                if page.status_code >= 400:
+                    raise HTTPException(status_code=502, detail="Page AMMC indisponible.")
+                content_type = page.headers.get("content-type", "")
+                if "application/pdf" in content_type or page.content[:5] == b"%PDF-":
+                    # La page redirigeait directement vers le fichier.
+                    target = str(page.url)
+                else:
+                    target = extract_pdf_file_url(page.text, url)
+                if not target:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Aucun fichier PDF trouvé sur la page AMMC.",
+                    )
+                try:
+                    target_host = (target.split("/")[2] or "").split(":")[0].lower()
+                except Exception:
+                    target_host = ""
+                if not target_host.endswith("ammc.ma"):
+                    raise HTTPException(
+                        status_code=502, detail="Fichier PDF hors domaine AMMC."
+                    )
+                _PDF_FILE_CACHE[url] = target
 
-    # Étape 57 — résoudre la page vers son fichier, si besoin.
-    target = url
-    if not is_pdf_file_url(url):
-        target = _PDF_FILE_CACHE.get(url)
-        if target is None:
-            try:
-                page = await client.get(url)
-            except Exception as exc:
-                await client.aclose()
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Page AMMC injoignable : {type(exc).__name__}",
-                )
-            if page.status_code >= 400:
-                await client.aclose()
-                raise HTTPException(status_code=502, detail="Page AMMC indisponible.")
-            content_type = page.headers.get("content-type", "")
-            if "application/pdf" in content_type or page.content[:5] == b"%PDF-":
-                # La page redirigeait directement vers le fichier.
-                target = str(page.url)
-            else:
-                target = extract_pdf_file_url(page.text, url)
-            if not target:
-                await client.aclose()
-                raise HTTPException(
-                    status_code=502,
-                    detail="Aucun fichier PDF trouvé sur la page AMMC.",
-                )
-            try:
-                target_host = (target.split("/")[2] or "").split(":")[0].lower()
-            except Exception:
-                target_host = ""
-            if not target_host.endswith("ammc.ma"):
-                await client.aclose()
-                raise HTTPException(
-                    status_code=502, detail="Fichier PDF hors domaine AMMC."
-                )
-            _PDF_FILE_CACHE[url] = target
-
-    # Étape 58 — servir depuis le cache disque ; télécharger si absent.
-    cache_file = _PDF_CACHE_DIR / f"{cache_key_for(url)}.pdf"
-    if not cache_file.exists():
+        # Étape 58 — télécharger le fichier dans le cache disque.
         try:
             resp = await client.get(target)
         except Exception as exc:
-            await client.aclose()
             raise HTTPException(
                 status_code=502, detail=f"PDF injoignable : {type(exc).__name__}"
             )
         if resp.status_code >= 400:
-            await client.aclose()
             raise HTTPException(status_code=502, detail="PDF indisponible.")
         if resp.content[:5] != b"%PDF-":
-            await client.aclose()
             raise HTTPException(
                 status_code=502, detail="Le fichier résolu n'est pas un PDF."
             )
@@ -797,19 +817,39 @@ async def pdf_proxy(request: Request):
             tmp_file.write_bytes(resp.content)
             tmp_file.replace(cache_file)  # renommage atomique : jamais de fichier à moitié écrit
         except OSError:
-            await client.aclose()
             raise HTTPException(
                 status_code=502, detail="Cache PDF non inscriptible sur le serveur."
             )
         evict_cache_to_cap(_PDF_CACHE_DIR, _PDF_CACHE_CAP_BYTES, keep=cache_file)
+        return cache_file
+    finally:
+        await client.aclose()
 
-    await client.aclose()
-    return FileResponse(
-        cache_file,
-        media_type="application/pdf",
+
+@app.get("/api/pdf/page")
+async def pdf_page_image(request: Request, page: int = Query(1, ge=1)):
+    """Une page d'un rapport AMMC, rendue en image JPEG (Étape 59).
+
+    Sur iPhone, le lecteur PDF d'iOS dans un cadre ne montre que la
+    première page : le téléphone demande donc les pages une à une en
+    images, à partir du même fichier cache que le relais PDF.
+    L'en-tête « X-Page-Count » donne le nombre total de pages, pour
+    les boutons Précédent / Suivant du panneau.
+    """
+    url = request.query_params.get("url", "")
+    cache_file = await _ensure_pdf_cached(url)
+    rendered = await run_in_threadpool(render_page_jpeg, cache_file, page)
+    if rendered is None:
+        raise HTTPException(
+            status_code=404, detail="Page inexistante dans ce rapport."
+        )
+    image, total = rendered
+    return Response(
+        content=image,
+        media_type="image/jpeg",
         headers={
-            "Content-Disposition": "inline",
-            "Cache-Control": "public, max-age=3600",
+            "Cache-Control": "public, max-age=86400",
+            "X-Page-Count": str(total),
         },
     )
 

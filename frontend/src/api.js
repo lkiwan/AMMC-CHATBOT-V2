@@ -38,6 +38,16 @@ export function pdfUrl(url, page) {
   return page ? `${base}#page=${page}` : base;
 }
 
+// Étape 59 — l'adresse d'UNE page rendue en image par le serveur.
+// Sur téléphone, le lecteur PDF d'iOS dans un cadre ne montre que la
+// première page du rapport ; le panneau demande donc les pages en
+// images, une à une (voir PdfViewer).
+export function pdfPageUrl(url, page) {
+  const q = new URLSearchParams({ url, page: String(page || 1) });
+  if (API_TOKEN) q.set("token", API_TOKEN);
+  return `${API_BASE}/api/pdf/page?${q.toString()}`;
+}
+
 const SESSION_KEY = "ae-vid";
 
 /**

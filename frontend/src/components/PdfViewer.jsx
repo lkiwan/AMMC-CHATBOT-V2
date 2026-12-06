@@ -1,9 +1,22 @@
 // La visionneuse de rapports : affiche le PDF via le relais du serveur (api.js pdfUrl), à la page citée par la réponse.
 
 import React, { useEffect, useMemo, useState } from "react";
-import { fetchPdfs, pdfUrl } from "../api.js";
+import { fetchPdfs, pdfPageUrl, pdfUrl } from "../api.js";
 
 const proxied = (url, page) => pdfUrl(url, page);
+
+// Même seuil que l'app (App.jsx) : en dessous de 860 px, on est sur
+// téléphone, et la visionneuse passe en mode « pages en images ».
+function useIsMobile() {
+  const mq = window.matchMedia("(max-width: 860px)");
+  const [isMobile, setIsMobile] = useState(() => mq.matches);
+  useEffect(() => {
+    const onChange = (e) => setIsMobile(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [mq]);
+  return isMobile;
+}
 
 const cleanLabel = (label) =>
   typeof label === "string" ? label.replace(/,\s*p\.?\s*\d+$/i, "") : "";
@@ -12,10 +25,53 @@ export default function PdfViewer({ source, company, year, onClose, onSourceRead
   const [pdfs, setPdfs] = useState([]);
   const [current, setCurrent] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Étape 59 — mode téléphone : page courante en image, total, état.
+  const isMobile = useIsMobile();
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(null);
+  const [imgUrl, setImgUrl] = useState(null);
+  const [imgState, setImgState] = useState("idle");
 
   useEffect(() => {
     fetchPdfs().then(setPdfs).catch(() => setPdfs([]));
   }, []);
+
+  // Nouveau document : on repart de sa page citée.
+  useEffect(() => {
+    if (current) {
+      setPage(current.page || 1);
+      setTotal(null);
+      setImgUrl(null);
+      setImgState("idle");
+    }
+  }, [current]);
+
+  // Téléphone : charger l'image de la page courante (le nombre total
+  // de pages arrive dans l'en-tête X-Page-Count de la réponse).
+  useEffect(() => {
+    if (!isMobile || !current) return;
+    let cancelled = false;
+    setImgState("loading");
+    fetch(pdfPageUrl(current.url, page))
+      .then(async (res) => {
+        if (!res.ok) throw new Error("page");
+        const count = Number(res.headers.get("X-Page-Count")) || null;
+        const blob = await res.blob();
+        if (cancelled) return;
+        setTotal(count);
+        setImgUrl((old) => {
+          if (old) URL.revokeObjectURL(old);
+          return URL.createObjectURL(blob);
+        });
+        setImgState("ready");
+      })
+      .catch(() => {
+        if (!cancelled) setImgState("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isMobile, current, page]);
 
   useEffect(() => {
     setCurrent(null);
@@ -55,7 +111,7 @@ export default function PdfViewer({ source, company, year, onClose, onSourceRead
           <span className="pdf-right-title">
             {current ? cleanLabel(current.label) : "Visionneuse PDF"}
           </span>
-          {current?.page && <span className="pdf-right-page">p.{current.page}</span>}
+          {current?.page && <span className="pdf-right-page">p.{isMobile ? page : current.page}</span>}
         </div>
         <div className="pdf-right-actions">
           <div className="pdf-picker">
@@ -103,19 +159,62 @@ export default function PdfViewer({ source, company, year, onClose, onSourceRead
       </div>
 
       {current ? (
-        <iframe
-          key={`${current.url}#page=${current.page || 1}`}
-          className="pdf-right-frame"
-          src={proxied(current.url, current.page)}
-          title="Document PDF"
-          onLoad={() => {
-            // Étape Mobile : « le PDF s'affiche » — c'est ce
-            // signal qui autorise le pop sur téléphone (avant,
-            // le panneau bougeait sur un PDF encore en train de
-            // charger, d'où l'effet sale).
-            if (current) onSourceReady?.(current);
-          }}
-        />
+        isMobile ? (
+          <div className="pdf-page-view">
+            <div className="pdf-page-scroll">
+              {imgState === "error" ? (
+                <p className="pdf-page-msg">Page illisible pour le moment — réessayez dans un instant.</p>
+              ) : imgUrl ? (
+                <img
+                  className="pdf-page-img"
+                  src={imgUrl}
+                  alt={`Page ${page} du rapport`}
+                  onLoad={() => {
+                    // Même contrat que le cadre PDF sur ordinateur :
+                    // « la page s'affiche » autorise le pop (Mobile 8).
+                    if (current) onSourceReady?.(current);
+                  }}
+                />
+              ) : (
+                <p className="pdf-page-msg">Chargement de la page…</p>
+              )}
+            </div>
+            <div className="pdf-page-nav">
+              <button
+                className="pdf-page-btn"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                ‹ Préc.
+              </button>
+              <span className="pdf-page-count">
+                p.{page}
+                {total ? ` / ${total}` : ""}
+              </span>
+              <button
+                className="pdf-page-btn"
+                disabled={total ? page >= total : false}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Suiv. ›
+              </button>
+            </div>
+          </div>
+        ) : (
+          <iframe
+            key={`${current.url}#page=${current.page || 1}`}
+            className="pdf-right-frame"
+            src={proxied(current.url, current.page)}
+            title="Document PDF"
+            onLoad={() => {
+              // Étape Mobile : « le PDF s'affiche » — c'est ce
+              // signal qui autorise le pop sur téléphone (avant,
+              // le panneau bougeait sur un PDF encore en train de
+              // charger, d'où l'effet sale).
+              if (current) onSourceReady?.(current);
+            }}
+          />
+        )
       ) : (
         <div className="pdf-right-empty">
           <div className="pdf-right-empty-icon">

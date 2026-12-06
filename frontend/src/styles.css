@@ -901,6 +901,37 @@ input, textarea { font-family: var(--sans); }
   flex: 1; width: 100%; border: none;
   background: #525659; min-height: 0;
 }
+/* Étape 59 — visionneuse téléphone : la page du rapport en image,
+   avec boutons pour tourner les pages (le lecteur PDF d'iOS dans un
+   cadre ne montre que la première page). */
+.pdf-page-view {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+  background: #e9edf1;
+}
+.pdf-page-scroll {
+  flex: 1; min-height: 0;
+  overflow-y: auto; -webkit-overflow-scrolling: touch;
+}
+.pdf-page-img { display: block; width: 100%; height: auto; }
+.pdf-page-msg {
+  padding: 24px 16px; text-align: center;
+  color: var(--muted); font-size: 14px; line-height: 1.6;
+}
+.pdf-page-nav {
+  flex-shrink: 0;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 8px;
+  background: var(--surface); border-top: 1px solid var(--line);
+}
+.pdf-page-btn {
+  min-height: 44px; padding: 0 18px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface); color: var(--ink-2);
+  font-size: 15px; cursor: pointer;
+}
+.pdf-page-btn:disabled { opacity: .4; cursor: default; }
+.pdf-page-count { font-size: 14px; font-weight: 600; color: var(--ink-2); }
 .pdf-right-empty {
   flex: 1; display: flex; flex-direction: column;
   align-items: center; justify-content: center;
