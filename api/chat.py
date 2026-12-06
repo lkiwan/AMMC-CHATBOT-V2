@@ -53,6 +53,7 @@ from config import (CHROMA_DIR, CHUNKS_DIR, GLOBAL_COLLECTION, HISTORY_LIMIT,
 
 from api.statement_tables import detect_statement_kind, statement_answer
 from api.direct_answers import comparison_answer, metric_answer
+from api.presentation import presentation_answer
 from api.interpretation import interpretation_answer
 from api.ratios import bfr_answer, ratio_answer, ratio_comparison_answer
 from api.conversation import conversation_answer
@@ -732,6 +733,8 @@ def answer_stream(
             question, eff_company, eff_year
         ) or interpretation_answer(
             question, eff_company, eff_year, metric_hint=eff_metric
+        ) or presentation_answer(
+            question, eff_company, eff_year
         ) or comparison_answer(question, eff_year) or metric_answer(
             question, eff_company, eff_year, metric_hint=eff_metric
         )
@@ -756,13 +759,7 @@ def answer_stream(
     client = OpenAI(api_key=LLM_API_KEY, base_url=LLM_BASE_URL, timeout=180.0)
     messages = build_messages(question, hits, history)
     try:
-        response = client.chat.completions.create(
-            model=LLM_MODEL, messages=messages, temperature=0.2, max_tokens=600
-        )
-        if not response.choices or not response.choices[0].message:
-            yield ("L'API a retourne une reponse vide.", [])
-            return
-        reply = response.choices[0].message.content or ""
+        reply = _completion_text(client, messages)
         if not reply.strip():
             yield ("Le modèle n'a pas pu générer de réponse pour cette question.", [])
             return
@@ -816,6 +813,8 @@ def answer_stream_tokens(
             question, eff_company, eff_year
         ) or interpretation_answer(
             question, eff_company, eff_year, metric_hint=eff_metric
+        ) or presentation_answer(
+            question, eff_company, eff_year
         ) or comparison_answer(question, eff_year) or metric_answer(
             question, eff_company, eff_year, metric_hint=eff_metric
         )
@@ -842,15 +841,7 @@ def answer_stream_tokens(
     client = OpenAI(api_key=LLM_API_KEY, base_url=LLM_BASE_URL, timeout=180.0)
     messages = build_messages(question, hits, history)
     try:
-        stream = client.chat.completions.create(
-            model=LLM_MODEL, messages=messages, temperature=0.2, max_tokens=600, stream=True
-        )
-        full = ""
-        for chunk in stream:
-            delta = chunk.choices[0].delta.content if chunk.choices else None
-            if delta:
-                full += delta
-                yield (delta, None)
+        full = yield from _stream_with_retry(client, messages)
         if not full.strip():
             yield ("Le modèle n'a pas pu générer de réponse pour cette question.", [])
         else:
@@ -858,6 +849,62 @@ def answer_stream_tokens(
             yield ("", [] if _is_refusal(full) else sources)
     except Exception as exc:
         yield (_offline_answer(hits, exc), sources)
+
+
+def _completion_text(client, messages) -> str:
+    """Étape 53 — l'appel au modèle, avec UNE relance si la
+    réponse revient VIDE.
+
+    Cas réel (6 décembre 2026) : « presente moi cosumar en
+    2024 » a échoué deux fois de suite avec « Le modèle n'a
+    pas pu générer de réponse », alors que l'API répondait —
+    le contenu revenait vide. Le modèle utilisé est un
+    modèle de RAISONNEMENT : ses jetons de raisonnement
+    interne comptent dans le même budget que la réponse
+    (600 jetons) ; sur les questions dont le contexte
+    récupéré est lourd, le raisonnement peut tout consommer
+    et il ne reste rien à afficher. La relance part avec un
+    budget doublé (1 200) : le raisonnement a la place de
+    finir ET de répondre. Une seule relance — au-delà, on
+    affiche l'échec comme avant."""
+    for max_tokens in (600, 1200):
+        response = client.chat.completions.create(
+            model=LLM_MODEL, messages=messages,
+            temperature=0.2, max_tokens=max_tokens,
+        )
+        if not response.choices or not response.choices[0].message:
+            continue
+        content = response.choices[0].message.content or ""
+        if content.strip():
+            return content
+    return ""
+
+
+def _stream_attempt(client, messages, max_tokens: int):
+    """Un essai de flux : rend les morceaux (texte, None) au
+    fil de l'eau et RETOURNE le texte complet assemblé."""
+    stream = client.chat.completions.create(
+        model=LLM_MODEL, messages=messages, temperature=0.2,
+        max_tokens=max_tokens, stream=True,
+    )
+    full = ""
+    for chunk in stream:
+        delta = chunk.choices[0].delta.content if chunk.choices else None
+        if delta:
+            full += delta
+            yield (delta, None)
+    return full
+
+
+def _stream_with_retry(client, messages):
+    """Étape 53 — le flux du modèle, avec la même relance à
+    budget doublé que _completion_text si le premier essai
+    ne rend RIEN (aucun morceau n'a été émis : on peut
+    repartir sans que l'utilisateur ait rien vu)."""
+    full = yield from _stream_attempt(client, messages, 600)
+    if not full.strip():
+        full = yield from _stream_attempt(client, messages, 1200)
+    return full
 
 
 def _dedup(text: str) -> str:
