@@ -935,6 +935,14 @@ input, textarea { font-family: var(--sans); }
 }
 .pdf-picker-btn:hover, .pdf-ext:hover { border-color: var(--accent); color: var(--accent); }
 .pdf-close:hover { border-color: var(--red); color: var(--red); }
+/* Étape Mobile : le bouton de sortie du PDF devient un vrai
+   bouton — libellé « Fermer », pas un simple × de 28 px que
+   le pouce ne trouve pas sur le téléphone. */
+.pdf-close {
+  width: auto; height: 32px; padding: 0 12px; gap: 5px;
+  font: 600 12.5px var(--sans); color: var(--ink-2);
+}
+.pdf-close-x { font-size: 16px; line-height: 1; }
 .pdf-picker-menu {
   position: absolute; right: 0; top: 32px; z-index: 60;
   min-width: 220px; max-height: 300px; overflow-y: auto;
@@ -2467,6 +2475,10 @@ input, textarea { font-family: var(--sans); }
   .chat-composer textarea.has-tab-hint { padding-right: 14px; }
   .chat-composer textarea { min-height: 68px; }
   .hint-desktop-only { display: none; }
+  /* Étape Mobile : la sortie du PDF, à taille de pouce —
+     et le sélecteur de rapports du même en-tête avec. */
+  .pdf-close { height: 44px; padding: 0 16px; font-size: 13.5px; }
+  .pdf-picker-btn, .pdf-ext { width: 40px; height: 40px; }
   .chat-composer { padding: 9px 10px 8px; }
   .chat-composer textarea { font-size: 16px; }
   .chat-hint { padding: 5px 12px 10px; }

@@ -664,6 +664,15 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                           className={`source-tag${m.citedLabel === s.label && m.citedPage === s.page ? " cited" : ""}`}
                           onClick={() => {
                             onOpenSource(s);
+                            // Étape Mobile : toucher une source
+                            // OUVRE la visionneuse — son titre le
+                            // promettait déjà (« Ouvrir p.X dans
+                            // la visionneuse »), mais le PDF se
+                            // chargeait en silence dans un panneau
+                            // fermé. C'est un geste de
+                            // l'utilisateur, pas une ouverture
+                            // automatique.
+                            if (!pdfOpen) onTogglePdf?.();
                             // A source click is the strongest signal that the
                             // citation was actually followed, not just shown.
                             trackEvent("pdf_open", isDemo ? "demo" : "admin", {

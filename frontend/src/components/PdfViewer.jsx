@@ -96,8 +96,8 @@ export default function PdfViewer({ source, company, year, onClose }) {
               ↗
             </a>
           )}
-          <button className="pdf-close" onClick={onClose} title="Fermer le panneau PDF">
-            ×
+          <button className="pdf-close" onClick={onClose} title="Fermer le panneau PDF" aria-label="Fermer le PDF">
+            <span className="pdf-close-x">×</span> Fermer
           </button>
         </div>
       </div>
