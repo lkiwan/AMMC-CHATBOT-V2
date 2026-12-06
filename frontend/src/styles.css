@@ -1206,10 +1206,16 @@ input, textarea { font-family: var(--sans); }
 .md h1:first-child,.md h2:first-child,.md h3:first-child { margin-top: 0; }
 .md ul,.md ol { margin: 0 0 12px; padding-left: 20px; }
 .md li { margin: 4px 0; }
+/* Étape Mobile : le cadre défilant des tableaux (la bordure
+   et le rayon vivent ici, pas sur le tableau). */
+.md-table-wrap {
+  margin: 10px 0 14px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+}
 .md table {
   border-collapse: separate; border-spacing: 0; width: 100%;
-  font-size: 13px; margin: 10px 0 14px;
-  border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+  font-size: 13px;
 }
 .md th {
   background: var(--ink); color: #fff;
@@ -2421,6 +2427,27 @@ input, textarea { font-family: var(--sans); }
   .chat-history-bar { max-height: 52dvh; }
   .chat-history-search { font-size: 16px; }
   .chat-history-delete { opacity: 1; }
+  /* Étape Mobile — tableaux : les cellules gardent leur
+     largeur naturelle, le cadre défile (voir .md-table-wrap)
+     au lieu d'écraser les colonnes. */
+  .md th, .md td { white-space: nowrap; }
+  /* Étape Mobile — cibles tactiles : au moins 40 px pour
+     les boutons que le pouce doit atteindre (le ✕ des
+     suggestions faisait 20 px, la corbeille 30 px). */
+  .suggest-close { width: 40px; height: 40px; margin: 2px 4px 0 0; font-size: 12px; }
+  .suggest-item { padding: 12px 14px; }
+  .chip { padding: 11px 14px; }
+  .chat-history-delete { width: 40px; height: 40px; }
+  .topbar-menu { width: 44px; height: 44px; }
+  .btn-logout { width: 40px; height: 40px; }
+  .mobile-nav-close { width: 40px; height: 40px; }
+  .chat-head-right .btn-pdf-toggle { min-height: 40px; }
+  /* Étape Mobile — plancher de lecture : rien sous 12 px
+     dans les textes du chat (la méta des conversations et
+     l'astuce du bas étaient à 11 px, hérités du bureau). */
+  .chat-history-row-meta { font-size: 12px; }
+  .chat-hint { font-size: 12px; }
+  .suggest-title { font-size: 12px; }
   .chat-composer { padding: 9px 10px 8px; }
   .chat-composer textarea { font-size: 16px; }
   .chat-hint { padding: 5px 12px 10px; }
