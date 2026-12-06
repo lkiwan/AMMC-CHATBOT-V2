@@ -59,7 +59,35 @@ from api.ratios import bfr_answer, ratio_answer, ratio_comparison_answer
 from api.conversation import conversation_answer
 
 
-def _conversation_reply(question: str) -> str | None:
+def _is_followup(question: str, history) -> bool:
+    """Étape 70 : ce message est-il un SUIVI que la conversation
+    peut compléter ? Il faut les deux : (1) l'historique fournit
+    un cadre — une question précédente avec société ET
+    indicateur ; (2) le message nomme un emplacement à changer
+    (une année, une société ou un indicateur). Une demande de
+    définition (« c'est quoi le BFR ? ») n'est pas un suivi,
+    même si elle nomme un indicateur."""
+    if not history:
+        return False
+    folded = _fold(question)
+    if any(marker in folded for marker in (
+        "c'est quoi", "c est quoi", "que veut dire", "signifie",
+        "definition", "what is", "meaning of",
+    )):
+        return False
+    prev_company, _prev_year, prev_metric = _history_context(history)
+    if not prev_company or not prev_metric:
+        return False
+    if _resolve_year(question, None) is not None:
+        return True
+    if _resolve_company(question, None) is not None:
+        return True
+    from extraction.vocabulary import normalize_metric_name
+
+    return normalize_metric_name(question) is not None
+
+
+def _conversation_reply(question: str, history=None) -> str | None:
     """Étape 20 : les messages qui ne sont pas des questions sur
     les rapports (salutation, aide, garde-fous) sont répondus
     localement — le périmètre (nombre de sociétés, dernière
@@ -71,10 +99,11 @@ def _conversation_reply(question: str) -> str | None:
         question,
         companies_count=len([c for c in companies if c]),
         max_year=max(years) if years else "2025",
+        followup=_is_followup(question, history),
     )
 
 
-def is_local_only(question: str) -> bool:
+def is_local_only(question: str, history=None) -> bool:
     """Étape 60 : vrai si la couche conversation répond SEULE à ce
     message (salutation, aide, identité, garde-fou…) — sans
     recherche et sans modèle. Ces messages ne doivent pas consommer
@@ -82,7 +111,7 @@ def is_local_only(question: str) -> bool:
     Le prédicat appelle la même fonction que le vrai chemin, donc
     il ne peut pas diverger d'elle."""
     try:
-        return _conversation_reply(question) is not None
+        return _conversation_reply(question, history) is not None
     except Exception:
         return False
 
@@ -847,7 +876,7 @@ def answer_stream(
 ):
     # Couche conversation (Étape 20) d'abord : salutations, aide
     # et garde-fous sont répondus localement, sans recherche.
-    conv = _conversation_reply(question)
+    conv = _conversation_reply(question, history)
     if conv is not None:
         yield (conv, [])
         return
@@ -930,7 +959,7 @@ def answer_stream_tokens(
     direct » sur le site."""
     # Couche conversation (Étape 20) d'abord, comme dans
     # answer_stream : réponse locale, aucune source.
-    conv = _conversation_reply(question)
+    conv = _conversation_reply(question, history)
     if conv is not None:
         yield (conv, None)
         yield ("", [])

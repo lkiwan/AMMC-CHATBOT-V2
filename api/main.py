@@ -1040,7 +1040,7 @@ def chat(request: ChatRequest, http_request: Request):
         # Étape 60 : un message répondu localement (salutation,
         # aide…) ne consomme pas le quota quotidien.
         db, user = _user_context(
-            request.token, consume=not is_local_only(request.message)
+            request.token, consume=not is_local_only(request.message, request.history)
         )
         try:
             reply, sources = answer(
@@ -1096,7 +1096,7 @@ def chat_stream(request: ChatRequest, http_request: Request):
     if request.token:
         # Étape 60 : même règle qu'en non-flux — le local est gratuit.
         db, user = _user_context(
-            request.token, consume=not is_local_only(request.message)
+            request.token, consume=not is_local_only(request.message, request.history)
         )
 
     def generate():

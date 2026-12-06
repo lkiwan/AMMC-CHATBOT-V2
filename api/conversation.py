@@ -260,6 +260,7 @@ def conversation_answer(
     companies_count: int = 0,
     max_year: str = "2025",
     example: str = "Quel est le chiffre d'affaires de COSUMAR en 2021 ?",
+    followup: bool = False,
 ) -> str | None:
     """Réponse locale à un message non documentaire, ou None si le
     message doit suivre le chemin normal (recherche + modèle)."""
@@ -335,6 +336,23 @@ def conversation_answer(
             f"les sociétés cotées. Posez-moi la question sur une "
             f"année jusqu'à {max_year}."
         )
+
+    # Étape 70 : un suivi qui nomme un emplacement (année,
+    # société ou indicateur) et que la conversation peut
+    # compléter n'est PAS un message vague : il suit le chemin
+    # normal, où le contexte effectif le transforme (règle
+    # d'Omar : on reprend la dernière question, on ne change
+    # que ce qui est dit). Sans ce passage, « 2022 » seul
+    # tombait sur la demande de précision ci-dessous et
+    # « et CIH ? » sur « Pouvez-vous préciser ? » — alors même
+    # que le système connaissait la question complète (prouvé
+    # en direct le 6 décembre : le contexte renvoyé contenait
+    # la question régénérée, mais cette couche répondait avant
+    # et bloquait tout). Les garde-fous au-dessus (injection,
+    # cours, conseil, année future) restent actifs : ils sont
+    # passés avant ce point.
+    if followup:
+        return None
 
     # Étape 33 : une année seule n'est pas une question — on
     # demande de préciser au lieu de chercher dans le vide.
