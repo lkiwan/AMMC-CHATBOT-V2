@@ -2411,25 +2411,35 @@ input, textarea { font-family: var(--sans); }
      inset:0 already fills the viewport; do NOT use 100vw here - it overflows
      the visual viewport on iOS and makes standalone launch render zoomed. */
   .pdf-right-wrap {
-    position: fixed; inset: 0; z-index: 130;
+    position: fixed; z-index: 130;
+    /* Étape Mobile : le panneau démarre SOUS la barre du
+       haut (52 px + zone sûre). Avant, il partait du tout
+       haut de l'écran et la barre (z-index 150, au-dessus
+       de ses 130) recouvrait son en-tête : le bouton
+       « Fermer » existait mais était invisible sur le
+       téléphone — Omar : « where is the button of exite ? » */
+    top: calc(var(--topbar-h) + env(safe-area-inset-top, 0px));
+    left: 0; right: 0; bottom: 0;
     background: var(--surface);
   }
   .pdf-right { border-radius: 0; border: none; }
   /* Étape Mobile : le pop du PDF, doux et propre — une seule
      courbe pour tout le mouvement : le panneau glisse à
-     ~30 %, marque une pause, ressort, recommence une fois,
-     puis se cache. La classe est posée par App.jsx seulement
-     quand le PDF est déjà chargé et affiché. */
+     ~30 %, marque une pause, ressort, et recommence
+     IMMÉDIATEMENT une deuxième fois (les deux pops se
+     suivent sans attente, comme demandé), puis se cache.
+     La classe est posée par App.jsx seulement quand le PDF
+     est déjà chargé et affiché. */
   .pdf-right-wrap.peeking {
-    animation: pdf-pop-soft 3.6s cubic-bezier(.45,.02,.25,1) both;
+    animation: pdf-pop-soft 3s cubic-bezier(.45,.02,.25,1) both;
   }
   @keyframes pdf-pop-soft {
     0%   { transform: translateX(100%); }
-    20%  { transform: translateX(70%); }
-    32%  { transform: translateX(70%); }
+    22%  { transform: translateX(70%); }
+    33%  { transform: translateX(70%); }
     50%  { transform: translateX(100%); }
-    68%  { transform: translateX(70%); }
-    80%  { transform: translateX(70%); }
+    72%  { transform: translateX(70%); }
+    83%  { transform: translateX(70%); }
     100% { transform: translateX(100%); }
   }
 
