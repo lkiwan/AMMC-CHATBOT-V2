@@ -13,14 +13,15 @@ const SLOP = 10;          // px of movement before we decide this is a swipe
 /**
  * Edge swipe to toggle the side panels on touch devices.
  *
- * Étape 65 — UN glissement par page, toujours le même : le bord
- * gauche. Le bord droit n'arme plus rien (endEnabled = false côté
- * App) : le PDF s'ouvre au toucher (source, bouton PDF), jamais par
- * un glissement. Chaque page garde donc son seul glissement :
- *   chat  -> le bord gauche ouvre le menu des sociétés
- *   menu  -> un drag du panneau vers la gauche le referme
- *   PDF   -> le bord gauche referme le PDF (App lit la progression
- *            à l'envers : pdfOwnsLeftEdge)
+ * Étape 67 — la liste exacte des glissements, et rien d'autre :
+ *   chat  -> DEUX glissements : bord gauche = menu des sociétés,
+ *            bord droit = page PDF
+ *   menu  -> AUCUN glissement (le crochet est éteint tant que le
+ *            menu est ouvert) : on touche le chat à côté, il se ferme
+ *   PDF   -> UN glissement : bord gauche vers le milieu = fermer
+ * Le bord droit ne répond donc que sur le chat (endEnabled côté
+ * App), et le bord gauche change de maître selon la page ouverte
+ * (pdfOwnsLeftEdge côté App : PDF ouvert ⇒ il ferme le PDF).
  *
  * While the finger is down the panels follow it 1:1 (damped) so the gesture
  * feels connected. `progress` is always "openness" 0 -> 1, for both the opening
@@ -86,19 +87,9 @@ export default function useEdgeSwipe({
       const w = window.innerWidth;
       const fromStart = e.clientX <= EDGE;
       const fromEnd = e.clientX >= w - EDGE;
-      // Étape 65 — le menu ouvert se referme par SON propre
-      // glissement : un drag qui part du panneau (ou de son voile) et
-      // repart vers la gauche. Un drag qui part du bord ne peut
-      // jamais atteindre le seuil de fermeture : le doigt est déjà
-      // au bord, il n'a pas la place de reculer.
-      const onOpenPanel =
-        !!startOpen &&
-        t &&
-        typeof t.closest === "function" &&
-        (t.closest("[data-menu-panel]") || t.closest("[data-menu-scrim]"));
-      if (!fromStart && !fromEnd && !onOpenPanel) return;
+      if (!fromStart && !fromEnd) return;
 
-      const side = fromStart || onOpenPanel ? "start" : "end";
+      const side = fromStart ? "start" : "end";
       if (side === "start" && !startEnabled) return;
       if (side === "end" && !endEnabled) return;
       drag.current = {

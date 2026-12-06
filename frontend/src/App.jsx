@@ -187,19 +187,18 @@ function PrivateApp() {
   // est lue à l'envers pour le panneau PDF.
   const pdfOwnsLeftEdge = isMobile && pdfOpen;
   const swipe = useEdgeSwipe({
-    enabled: isMobile && !adminView && !!auth,
+    // Étape 67 — menu ouvert ⇒ le crochet est ÉTEINT : aucun
+    // glissement ne répond, on ferme le menu en touchant le chat
+    // à côté (le voile), c'est tout.
+    enabled: isMobile && !adminView && !!auth && !sidebarOpen,
     startOpen: pdfOwnsLeftEdge ? false : sidebarOpen,
     endOpen: pdfOpen,
     width: isMobile ? window.innerWidth * 0.82 : 0,
     onToggleStart: pdfOwnsLeftEdge ? togglePdf : toggleSidebar,
     onToggleEnd: togglePdf,
-    // Étape 65 — un seul glissement par page : le bord gauche.
-    // Le bord droit est annulé partout (le PDF s'ouvre au toucher),
-    // et pendant le pop du PDF aucun glissement ne répond : la page
-    // affichée est le chat, mais le panneau qui signale n'est pas un
-    // écran à glisser.
-    startEnabled: !peeking && !peekPending,
-    endEnabled: false,
+    // Le bord droit ne répond que sur le chat : PDF ouvert, il est
+    // mort (la page PDF n'a qu'un glissement, celui de gauche).
+    endEnabled: !pdfOpen,
   });
   const swipeProgress = swipe.progress;
 
@@ -213,11 +212,13 @@ function PrivateApp() {
         ? 1
         : 0;
   const pdfOpenness =
-    swipe.edge === "start" && pdfOwnsLeftEdge
-      ? 1 - swipeProgress
-      : pdfOpen
-        ? 1
-        : 0;
+    swipe.edge === "end"
+      ? swipeProgress
+      : swipe.edge === "start" && pdfOwnsLeftEdge
+        ? 1 - swipeProgress
+        : pdfOpen
+          ? 1
+          : 0;
 
   useEffect(() => {
     if (!auth) return;
@@ -426,7 +427,6 @@ function PrivateApp() {
           >
             <div
               className="mobile-nav-scrim"
-              data-menu-scrim=""
               style={{ opacity: menuOpenness }}
               onClick={() => {
                 // Ignore the click that ends an edge swipe: the swipe already
@@ -438,7 +438,6 @@ function PrivateApp() {
             />
             <div
               className="mobile-nav-panel"
-              data-menu-panel=""
               style={{
                 transform: `translateX(${(1 - menuOpenness) * -100}%)`,
                 transition: swipe.edge === "start" ? "none" : "transform .25s cubic-bezier(.22,1,.36,1)",
@@ -482,7 +481,7 @@ function PrivateApp() {
               écran) dès qu'une source est chargée : son PDF se
               charge en arrière-plan, et le pop n'a lieu que
               lorsqu'il s'affiche correctement. */}
-          {(!isMobile || pdfOpen || peeking || activeSource) && (
+          {(!isMobile || pdfOpen || peeking || activeSource || (swipe.edge === "end" && swipeProgress > 0)) && (
             <>
               {!isMobile && (
                 <Splitter
@@ -504,7 +503,7 @@ function PrivateApp() {
                   transform:
                     isMobile ? `translateX(${(1 - pdfOpenness) * 100}%)` : undefined,
                   transition:
-                    peeking
+                    swipe.edge === "end" || peeking
                       ? "none"
                       : "transform .25s cubic-bezier(.22,1,.36,1)",
                   // Pendant le pop, le panneau ne prend pas les
@@ -513,7 +512,7 @@ function PrivateApp() {
                   // Fermée et au repos sur mobile, la visionneuse
                   // montée en arrière-plan reste invisible.
                   visibility:
-                    isMobile && !pdfOpen && !peeking
+                    isMobile && !pdfOpen && !peeking && swipe.edge !== "end"
                       ? "hidden"
                       : "visible",
                 }}
