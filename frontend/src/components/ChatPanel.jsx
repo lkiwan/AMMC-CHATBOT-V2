@@ -70,6 +70,25 @@ function newConversationId() {
   return `c-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
 }
 
+// ── Étape 69 : une conversation par couple société + année.
+// La clé d'un couple, depuis le nom AFFICHÉ et l'année (les
+// deux côtés — sélection et réponse du serveur — parlent en
+// noms affichés). Sans société : le couple « libre ».
+function pairKeyOf(name, yr) {
+  return `${foldFr(name || "")}|${yr || ""}`;
+}
+
+// L'identifiant DÉTERMINISTE de la conversation d'un couple :
+// même calcul partout, donc le serveur, le téléphone et le PC
+// retombent sur la même conversation. Le #génération sert le
+// bouton « Nouvelle conversation » : il démarre un fil neuf
+// pour le même couple, l'ancien reste dans l'historique.
+function pairConversationId(name, yr, gen) {
+  const slug =
+    foldFr(name || "libre").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "libre";
+  return `pair:${slug}:${yr || "toutes"}#${gen || 0}`;
+}
+
 // La clé stable d'un élément de la liste (serveur : son id ;
 // local : l'identifiant de conversation ; ancien : l'horodatage).
 function historyKey(item) {
@@ -197,7 +216,7 @@ function loadHistory() {
   }
 }
 
-export default function ChatPanel({ company, companyName, year, sector, onOpenSource, isDemo, userToken = "", pdfOpen, onTogglePdf, isMobile = false, onPdfPeek }) {
+export default function ChatPanel({ company, companyName, year, sector, onOpenSource, isDemo, userToken = "", pdfOpen, onTogglePdf, isMobile = false, onPdfPeek, onPairSync }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -231,8 +250,24 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
   // Étape Conversations : l'identifiant de la conversation en
   // cours (une nouvelle à chaque session et chaque changement
   // de contexte), et la recherche dans l'historique.
-  const [conversationId, setConversationId] = useState(newConversationId);
+  // Étape 69 : avec une société déjà sélectionnée, la
+  // conversation EST celle du couple (identifiant déterministe).
+  const [conversationId, setConversationId] = useState(() =>
+    company ? pairConversationId(companyName, year, 0) : newConversationId()
+  );
   const [historyQuery, setHistoryQuery] = useState("");
+  // Étape 69 — l'état des couples : le couple de la conversation
+  // visible, ses morceaux (nom + année), les générations par
+  // couple, et un miroir frais de l'historique (les rappels du
+  // flux et l'effet de chargement en ont besoin sans dépendre
+  // du cycle de rendu).
+  const currentPairRef = useRef(pairKeyOf(companyName, year));
+  const pairPartsRef = useRef({ name: companyName || null, year: year ? String(year) : null });
+  const pairGensRef = useRef({});
+  const qaHistoryRef = useRef(qaHistory);
+  const busyRef = useRef(false);
+  const pendingPairRef = useRef(null);
+  useEffect(() => { qaHistoryRef.current = qaHistory; }, [qaHistory]);
 
   const isBank = sector?.toLowerCase().includes("banque") || sector?.toLowerCase().includes("assur");
   const suggestions = buildExamples(companyName || "COSUMAR", year || 2021, isBank);
@@ -273,16 +308,67 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
   // disparaissait dès qu'on touchait au contexte dans la barre
   // latérale). Pour repartir de zéro, le bouton « Nouvelle
   // conversation » (newSession) est là.
+  //
+  // Étape 69 — ce commentaire est REMPLACÉ par la règle d'Omar :
+  // changer de société ou d'année CHARGE la conversation du
+  // couple (sa dernière, ou une vide la première fois). Rien ne
+  // se perd : chaque échange terminé est déjà rangé dans
+  // l'historique sous son couple.
+
+  // Charge la conversation d'un couple : d'abord celle que
+  // l'identifiant déterministe désigne (la « courante » du
+  // couple), sinon sa conversation la plus récente dans
+  // l'historique, sinon un fil vide avec l'identifiant du couple.
+  const loadPair = (name, yr) => {
+    const key = pairKeyOf(name, yr);
+    currentPairRef.current = key;
+    pairPartsRef.current = { name: name || null, year: yr ? String(yr) : null };
+    const gen = pairGensRef.current[key] || 0;
+    const wantId = pairConversationId(name, yr, gen);
+    const hist = qaHistoryRef.current;
+    const item =
+      hist.find((x) => x.conversationId === wantId) ||
+      hist.find((x) => pairKeyOf(x.companyName, x.year) === key && x.thread?.length);
+    if (item) {
+      setMessages(item.thread.map((m) => ({ ...m, sources: m.sources || [] })));
+      setConversationId(item.conversationId || wantId);
+    } else {
+      setMessages([]);
+      setConversationId(wantId);
+    }
+    setError(null);
+  };
+
+  // La sélection change (barre latérale, ou synchro du haut) :
+  // le couple visible suit. Pendant un flux, le chargement
+  // attend la fin — le couple de l'échange en vol est figé.
+  useEffect(() => {
+    if (pairKeyOf(companyName, year) === currentPairRef.current) return;
+    if (busyRef.current) {
+      pendingPairRef.current = { name: companyName, year };
+      return;
+    }
+    loadPair(companyName, year);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyName, year]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, busy]);
 
   const newSession = () => {
+    // Étape 69 : « Nouvelle conversation » démarre un fil neuf
+    // pour le couple OUVERT (génération suivante) ; l'ancien
+    // fil reste dans l'historique, rien n'est supprimé.
+    const key = currentPairRef.current;
+    const gen = (pairGensRef.current[key] || 0) + 1;
+    pairGensRef.current[key] = gen;
     setMessages([]);
     setError(null);
     setInput("");
-    setConversationId(newConversationId());
+    setConversationId(
+      pairConversationId(pairPartsRef.current.name, pairPartsRef.current.year, gen)
+    );
     // History intentionally NOT cleared — persists across sessions
   };
 
@@ -303,6 +389,11 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     // Continuer = reprendre LA MÊME conversation : ses
     // prochains échanges mettront à jour son entrée existante.
     setConversationId(item.conversationId || newConversationId());
+    // Étape 69 : la conversation restaurée devient le couple
+    // courant, et le haut de l'écran suit sa société + année.
+    currentPairRef.current = pairKeyOf(item.companyName, item.year);
+    pairPartsRef.current = { name: item.companyName || null, year: item.year ? String(item.year) : null };
+    onPairSync?.(item.company || null, item.year || null, item.companyName || null);
     setShowHistory(false);
     setError(null);
     setTimeout(() => {
@@ -451,6 +542,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
     }
 
     setBusy(true);
+    busyRef.current = true;
     setMessages((m) => {
       const next = [...m, { role: "user", content: question }, { role: "assistant", content: "", sources: [] }];
       streamIdxRef.current = next.length - 1;
@@ -474,21 +566,35 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
               return next;
             });
           },
-          onDone: ({ sources }) => {
+          onDone: ({ sources, context, askedQuestion }) => {
             const idx = streamIdxRef.current;
             // Source indiquée dans la réponse : coloriée sous la
             // réponse, et son PDF s'ouvre automatiquement à sa page.
             const cited = findCitedSource(answerText, sources);
-            setMessages((m) => {
-              const next = [...m];
-              next[idx] = {
-                ...next[idx],
-                sources,
-                citedLabel: cited?.label || null,
-                citedPage: cited?.page ?? null,
-              };
-              return next;
-            });
+            // Étape 69 : le couple EFFECTIF vient du serveur. Si
+            // la réponse traite un AUTRE couple que celui de
+            // l'écran (société nommée dans la question, question
+            // libre rangée sous la société de sa réponse),
+            // l'échange DÉMÉNAGE dans la conversation de ce
+            // couple — sauf les comparaisons, qui restent où
+            // elles sont posées.
+            const effName = context?.company_name || null;
+            const effYear = context?.year || null;
+            const effKey = effName ? pairKeyOf(effName, effYear) : currentPairRef.current;
+            const switches =
+              !!context && context.kind !== "comparison" && effKey !== currentPairRef.current;
+            if (!switches) {
+              setMessages((m) => {
+                const next = [...m];
+                next[idx] = {
+                  ...next[idx],
+                  sources,
+                  citedLabel: cited?.label || null,
+                  citedPage: cited?.page ?? null,
+                };
+                return next;
+              });
+            }
             // Ouverture automatique UNIQUEMENT si la réponse cite
             // vraiment cette source : sans citation, on ne déplace
             // pas le PDF (il pourrait montrer une autre société).
@@ -508,6 +614,52 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
               // se cache (forme montrée par Omar en capture).
               if (isMobile) onPdfPeek?.();
             }
+            if (switches) {
+              // L'échange naît dans le couple effectif : le fil
+              // affiché devient celui de ce couple, complété par
+              // l'échange — avec la question complète régénérée
+              // par le serveur quand le suivi n'avait aucune
+              // info (« et CIH ? » devient la vraie question).
+              const shownQuestion = askedQuestion || question;
+              const target = qaHistoryRef.current.find(
+                (x) => pairKeyOf(x.companyName, x.year) === effKey && x.thread?.length
+              );
+              const baseThread = target
+                ? target.thread.map(({ role, content }) => ({ role, content }))
+                : [];
+              const movedThread = [
+                ...baseThread,
+                { role: "user", content: shownQuestion },
+                { role: "assistant", content: answerText },
+              ];
+              const targetId =
+                target?.conversationId ||
+                pairConversationId(effName, effYear, pairGensRef.current[effKey] || 0);
+              setQaHistory((h) => {
+                const item = {
+                  conversationId: targetId,
+                  question: shownQuestion,
+                  answer: answerText,
+                  company: context.company || null,
+                  companyName: effName,
+                  year: effYear,
+                  timestamp: Date.now(),
+                  thread: movedThread,
+                };
+                return [item, ...h.filter((x) => x.conversationId !== targetId)].slice(0, MAX_HISTORY);
+              });
+              setMessages(
+                movedThread.map((m, i) =>
+                  i === movedThread.length - 1
+                    ? { ...m, sources, citedLabel: cited?.label || null, citedPage: cited?.page ?? null }
+                    : { ...m, sources: m.sources || [] }
+                )
+              );
+              setConversationId(targetId);
+              currentPairRef.current = effKey;
+              pairPartsRef.current = { name: effName, year: effYear };
+              onPairSync?.(context.company || null, effYear, effName);
+            } else {
             // Étape Conversations : la conversation en cours est
             // MISE À JOUR avec le fil complet — pas une nouvelle
             // entrée par échange.
@@ -522,12 +674,15 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                 conversationId,
                 question,
                 answer: answerText,
+                // Étape 69 : le nom normalisé de la société
+                // traitée, pour les synchros par couple.
+                company: context?.company || prev?.company || null,
                 // La société de la sélection ; à défaut, celle
                 // que la réponse cite ; à défaut, celle déjà
                 // connue de la conversation (un suivi sans
                 // source n'efface pas le badge).
-                companyName: companyName || companyFromSources(sources) || prev?.companyName || null,
-                year: year ? String(year) : null,
+                companyName: companyName || effName || companyFromSources(sources) || prev?.companyName || null,
+                year: effYear || (year ? String(year) : null),
                 timestamp: Date.now(),
                 thread: savedThread,
               };
@@ -543,6 +698,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                   .then((res) => setQaHistory(res.messages || []))
                   .catch(() => {});
               }, 800);
+            }
             }
             if (isUser) {
               setUserQuota((q) => (q ? { ...q, quota_left: Math.max(0, q.quota_left - 1) } : q));
@@ -569,6 +725,14 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
       });
     } finally {
       setBusy(false);
+      busyRef.current = false;
+      // Étape 69 : un changement de couple demandé PENDANT le
+      // flux s'applique maintenant que l'échange est rangé.
+      if (pendingPairRef.current) {
+        const p = pendingPairRef.current;
+        pendingPairRef.current = null;
+        loadPair(p.name, p.year);
+      }
     }
   };
 

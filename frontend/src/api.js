@@ -170,7 +170,7 @@ export async function sendChatStream(message, history, { rapport, company, year,
       try {
         const evt = JSON.parse(line.slice(6));
         if (evt.done) {
-          onDone?.({ sources: evt.sources });
+          onDone?.({ sources: evt.sources, context: evt.context || null, askedQuestion: evt.asked_question || null });
         } else if (evt.token) {
           onToken?.(evt.token);
         }

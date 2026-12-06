@@ -285,6 +285,20 @@ function PrivateApp() {
 
   const selectedCompany = companies.find((c) => c.company_normalized === activeCompany);
 
+  // Étape 69 : le panneau signale le couple RÉELLEMENT traité
+  // (société nommée dans une question, restauration d'une
+  // conversation) — la sélection, donc le haut de l'écran,
+  // suit. La sélection affichée est la vérité unique.
+  const handlePairSync = (slug, yr, name) => {
+    let target = slug;
+    if (!target && name) {
+      target = companies.find((c) => c.company === name)?.company_normalized || null;
+    }
+    if (!target) return;
+    setActiveCompany(target);
+    setActiveYear(yr ? String(yr) : null);
+  };
+
   const sidebarContent = companies.length > 0 ? (
     <Sidebar
       companies={companies}
@@ -474,6 +488,7 @@ function PrivateApp() {
             onTogglePdf={togglePdf}
             isMobile={isMobile}
             onPdfPeek={requestPdfPeek}
+            onPairSync={handlePairSync}
           />
 
           {/* Sur mobile, la visionneuse reste montée (hors
