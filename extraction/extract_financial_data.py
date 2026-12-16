@@ -307,10 +307,56 @@ def persist_result(db, report: Report, result: ExtractionResult,
                 ))
 
 
+def _extract_one(pdf_path_str: str):
+    """Étape 78 : extraction d'UN rapport dans un processus
+    ouvrier (le goulot est pdfplumber, pas la base). La
+    persistance reste dans le processus principal, en série."""
+    extractor = FinancialExtractor(
+        confidence_threshold=EXTRACTION_CONFIDENCE_THRESHOLD,
+        debug=EXTRACTION_DEBUG,
+    )
+    return extractor.extract(Path(pdf_path_str))
+
+
+def _persist_outcome(report_id, filename, result, exc, force) -> str:
+    """Écrit le résultat (ou l'erreur) d'un rapport et rend
+    son statut : ok / ocr / fail."""
+    if exc is not None:
+        logger.error("Unhandled error for %s: %s", filename, exc)
+        with get_db() as db:
+            db.add(ExtractionError(
+                report_id     = report_id,
+                filename      = filename,
+                error_type    = type(exc).__name__,
+                error_message = str(exc),
+                stack_trace   = "".join(
+                    traceback.format_exception(
+                        type(exc), exc, exc.__traceback__)),
+            ))
+            r = db.query(Report).get(report_id)
+            r.extraction_status = "failed"
+        return "fail"
+    with get_db() as db:
+        r = db.query(Report).get(report_id)
+        persist_result(db, r, result, replace=force)
+    if result.extraction_status == "ocr_required":
+        return "ocr"
+    if result.extraction_status in ("completed", "partial"):
+        logger.info(
+            "  -> %d metrics, quality=%.2f, years=%s",
+            result.n_metrics, result.extraction_quality,
+            result.years_covered,
+        )
+        return "ok"
+    logger.warning("  -> failed: %s", result.errors)
+    return "fail"
+
+
 def run_extraction(
     force: bool = False,
     company_filter: Optional[str] = None,
     limit: Optional[int] = None,
+    workers: int = 1,
 ) -> None:
     if not check_connection():
         logger.error("Cannot connect to PostgreSQL — is docker compose up?")
@@ -340,53 +386,60 @@ def run_extraction(
     logger.info("Reports to process: %d", len(reports))
 
     job_started = datetime.now(timezone.utc)
-    n_ok = n_fail = n_ocr = 0
+    counts = {"ok": 0, "ocr": 0, "fail": 0}
 
-    for i, (report_id, report_path, report_filename) in enumerate(reports, 1):
+    todo = []
+    for report_id, report_path, report_filename in reports:
         pdf_path = Path(report_path) if report_path else None
-
         if not pdf_path or not pdf_path.exists():
-            logger.warning("[%d/%d] PDF not found: %s", i, len(reports), report_filename)
+            logger.warning("PDF not found: %s", report_filename)
             with get_db() as db:
                 r = db.query(Report).get(report_id)
                 r.extraction_status = "failed"
-            n_fail += 1
-            continue
+            counts["fail"] += 1
+        else:
+            todo.append((report_id, pdf_path))
 
-        logger.info("[%d/%d] Extracting: %s", i, len(reports), pdf_path.name)
+    done = 0
+    if workers and workers > 1:
+        # Étape 78 : extraction en parallèle (468 rapports en
+        # série = des heures de PC allumé ; le travail est
+        # indépendant par rapport).
+        from concurrent.futures import (
+            ProcessPoolExecutor, as_completed)
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(_extract_one, str(pdf_path)):
+                    (report_id, pdf_path.name)
+                for report_id, pdf_path in todo
+            }
+            for future in as_completed(futures):
+                report_id, filename = futures[future]
+                done += 1
+                logger.info("[%d/%d] %s", done, len(todo), filename)
+                try:
+                    outcome = _persist_outcome(
+                        report_id, filename, future.result(),
+                        None, force)
+                except Exception as exc:
+                    outcome = _persist_outcome(
+                        report_id, filename, None, exc, force)
+                counts[outcome] += 1
+    else:
+        for report_id, pdf_path in todo:
+            done += 1
+            logger.info("[%d/%d] Extracting: %s",
+                        done, len(todo), pdf_path.name)
+            try:
+                outcome = _persist_outcome(
+                    report_id, pdf_path.name,
+                    extractor.extract(pdf_path), None, force)
+            except Exception as exc:
+                outcome = _persist_outcome(
+                    report_id, pdf_path.name, None, exc, force)
+            counts[outcome] += 1
 
-        try:
-            result = extractor.extract(pdf_path)
-
-            with get_db() as db:
-                r = db.query(Report).get(report_id)
-                persist_result(db, r, result, replace=force)
-
-            if result.extraction_status == "ocr_required":
-                n_ocr += 1
-            elif result.extraction_status in ("completed", "partial"):
-                n_ok += 1
-                logger.info(
-                    "  -> %d metrics, quality=%.2f, years=%s",
-                    result.n_metrics, result.extraction_quality, result.years_covered,
-                )
-            else:
-                n_fail += 1
-                logger.warning("  -> failed: %s", result.errors)
-
-        except Exception as exc:
-            logger.error("Unhandled error for %s: %s", pdf_path.name, exc)
-            with get_db() as db:
-                db.add(ExtractionError(
-                    report_id     = report_id,
-                    filename      = pdf_path.name,
-                    error_type    = type(exc).__name__,
-                    error_message = str(exc),
-                    stack_trace   = traceback.format_exc(),
-                ))
-                r = db.query(Report).get(report_id)
-                r.extraction_status = "failed"
-            n_fail += 1
+    n_ok, n_ocr, n_fail = counts["ok"], counts["ocr"], counts["fail"]
 
     duration = (datetime.now(timezone.utc) - job_started).total_seconds()
 
@@ -404,8 +457,11 @@ def main() -> None:
                         help="Only process one company (normalized_name)")
     parser.add_argument("--limit",   type=int, metavar="N",
                         help="Process at most N reports")
+    parser.add_argument("--workers", type=int, metavar="N", default=1,
+                        help="Parallel extraction processes")
     args = parser.parse_args()
-    run_extraction(force=args.force, company_filter=args.company, limit=args.limit)
+    run_extraction(force=args.force, company_filter=args.company,
+                   limit=args.limit, workers=args.workers)
 
 
 if __name__ == "__main__":
