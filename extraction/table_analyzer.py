@@ -125,7 +125,7 @@ def _split_collapsed_row(
     """Sépare une ligne « écrasée » : libellé et valeurs mélangés
     dans la première cellule. On pêche les nombres à la fin du
     texte, un par un, en remontant ; ce qui reste est le libellé."""
-    if not row or len(row) < 2:
+    if not row:
         return None
     first = _clean_cell(row[0])
     if not first or any(_clean_cell(c) for c in row[1:]):
@@ -146,19 +146,54 @@ def _split_collapsed_row(
     return label, values
 
 
+def _years_in_cell(text: str) -> list[int]:
+    """Toutes les années écrites dans UNE cellule d'en-tête,
+    dans l'ordre imprimé. Exemple : « 31-déc-21 31-déc-20 »
+    -> [2021, 2020]. Étape 84 : pdfplumber fusionne parfois
+    les deux cellules d'années en une seule ; ne lire que la
+    première (search) liait 2021 à la colonne comparative
+    2020 — cas réel COSUMAR 2021, flux servis = colonne 2020
+    étiquetée 2021."""
+    found: list[tuple[int, int]] = []
+    for m in _YEAR_RE.finditer(text):
+        found.append((m.start(), int(m.group(1))))
+    for m in _SHORT_YEAR_RE.finditer(text):
+        found.append((m.start(), 2000 + int(m.group(1))))
+    years: list[int] = []
+    for _pos, year in sorted(found):
+        if year not in years:
+            years.append(year)
+    return years
+
+
+def _header_year_cells(row: list[str]) -> list[tuple[int, list[int]]]:
+    """[(colonne, [années])] pour les cellules d'en-tête qui
+    portent au moins une année, de gauche à droite."""
+    cells = []
+    for i, cell in enumerate(row):
+        years = _years_in_cell(str(cell or ""))
+        if years:
+            cells.append((i, years))
+    return cells
+
+
 def _extract_years_from_headers(row: list[str]) -> dict[int, int]:
     """Return {column_index: year} for columns containing a year."""
-    result: dict[int, int] = {}
-    for i, cell in enumerate(row):
-        text = str(cell or "")
-        m = _YEAR_RE.search(text)
-        if m:
-            result[i] = int(m.group(1))
-            continue
-        m = _SHORT_YEAR_RE.search(text)
-        if m:
-            result[i] = 2000 + int(m.group(1))
-    return result
+    return {col: years[0]
+            for col, years in _header_year_cells(row)}
+
+
+# Une cellule de VALEUR : un nombre seul (parenthèses =
+# négatif, virgule décimale, espaces de milliers), sans
+# lettre. « 31-déc-20 » n'en est pas une : avant l'Étape 84,
+# sa présence comptait comme « numérique » et tirait le
+# décalage de colonnes vers elle.
+_NUMERIC_CELL_RE = re.compile(
+    r"^\(?-?\d[\d \u00a0\u202f.,]*\)?\s*%?$")
+
+
+def _is_numeric_cell(text: str) -> bool:
+    return bool(text) and bool(_NUMERIC_CELL_RE.match(text))
 
 
 def _clean_cell(cell: str | None) -> str:
@@ -186,17 +221,20 @@ def analyze_table(
         return TableAnalysisResult(statement_type=None, unit=None, multiplier=1.0)
 
     # Step 1: Find header rows (containing years)
-    year_cols: dict[int, int] = {}
+    # Étape 84 : on garde TOUTES les années de chaque cellule
+    # — une cellule fusionnée « 31-déc-21 31-déc-20 » porte
+    # deux colonnes, pas une (voir _years_in_cell).
+    year_cells: list[tuple[int, list[int]]] = []
     header_row_idx = -1
     for i, row in enumerate(rows[:5]):  # look only in first 5 rows
         cleaned = [_clean_cell(c) for c in row]
-        detected = _extract_years_from_headers(cleaned)
+        detected = _header_year_cells(cleaned)
         if detected:
-            year_cols = detected
+            year_cells = detected
             header_row_idx = i
             break
 
-    if not year_cols:
+    if not year_cells:
         return TableAnalysisResult(statement_type=None, unit=None, multiplier=1.0)
 
     # Étape 77 : tableau de période (T4, trimestre, semestre)
@@ -207,28 +245,127 @@ def analyze_table(
         return TableAnalysisResult(
             statement_type=None, unit=None, multiplier=1.0)
 
-    # Étape 77 : pdfplumber décale parfois les valeurs d'une
-    # colonne par rapport à l'en-tête centré (bilan IAM :
-    # « 31-déc.-22 » en colonne 5, valeurs en colonne 6).
-    # On choisit le décalage (-1, 0, +1) qui aligne le plus
-    # de cellules numériques sous les années.
-    def _numeric_at(offset: int) -> int:
+    # Étape 77 : la colonne des libellés n'est pas toujours la
+    # première — le bilan IAM a une première colonne vide et
+    # les libellés en colonne 1 ; tout le bilan était sauté.
+    # On choisit, parmi les 3 premières colonnes, celle qui
+    # porte le plus de cellules texte non numériques.
+    def _text_cells(col: int) -> int:
         count = 0
         for row in rows[header_row_idx + 1:]:
-            for col_i in year_cols:
-                j = col_i + offset
-                if 0 <= j < len(row):
-                    cell = _clean_cell(row[j])
-                    if cell and any(ch.isdigit() for ch in cell):
-                        count += 1
+            if col < len(row):
+                cell = _clean_cell(row[col])
+                if cell and not any(ch.isdigit() for ch in cell):
+                    count += 1
         return count
 
-    best_offset = max((-1, 0, 1), key=_numeric_at)
-    if best_offset and _numeric_at(best_offset) > _numeric_at(0):
-        year_cols = {
-            col_i + best_offset: year
-            for col_i, year in year_cols.items()
-        }
+    label_col = max(range(min(3, max(len(r) for r in rows))),
+                    key=_text_cells)
+
+    # Étape 84 : les colonnes de VALEURS du tableau — à
+    # droite des libellés, remplies de nombres sur au moins
+    # 30 % des lignes libellées. Deux exceptions, qui ne
+    # sont pas des colonnes d'années : la colonne « Note »
+    # (petits entiers 1-99, sans décimale) et la colonne
+    # « % variation » (en-tête ou cellules en %). Sans cette
+    # carte, impossible de savoir si l'en-tête lu couvre
+    # bien toutes les colonnes imprimées.
+    data = rows[header_row_idx + 1:]
+    labelled = [r for r in data
+                if len(r) > label_col and _clean_cell(r[label_col])]
+    base_rows = labelled or data
+    header_cells = [_clean_cell(c) for c in rows[header_row_idx]]
+    above_cells = ([_clean_cell(c) for c in rows[header_row_idx - 1]]
+                   if header_row_idx > 0 else [])
+
+    def _column_cells(col: int) -> list[str]:
+        return [_clean_cell(r[col]) for r in base_rows
+                if col < len(r) and _clean_cell(r[col])]
+
+    value_cols: list[int] = []
+    for col in range(label_col + 1, max(len(r) for r in rows)):
+        cells = _column_cells(col)
+        numeric = [c for c in cells if _is_numeric_cell(c)]
+        if len(numeric) < 2 or len(numeric) < 0.3 * len(base_rows):
+            continue
+        head = (
+            _fold(header_cells[col]) if col < len(header_cells) else ""
+        ) + " " + (
+            _fold(above_cells[col]) if col < len(above_cells) else "")
+        if "%" in head or "variation" in head or "evolution" in head:
+            continue
+        if all(c.endswith("%") for c in numeric):
+            continue
+        if all(re.fullmatch(r"\d{1,2}", c) for c in numeric):
+            continue  # colonne Note
+        value_cols.append(col)
+
+    # Étape 84 : lier chaque colonne à SON année imprimée,
+    # ou ne rien lier du tout. Un tableau rejeté ici laisse
+    # la lecture en lignes (texte de la page, ordre imprimé)
+    # répondre ; un tableau deviné sert la colonne
+    # comparative sous l'année courante — le pire des deux.
+    header_years = [y for _col, ys in year_cells for y in ys]
+    merged = any(len(ys) >= 2 for _col, ys in year_cells)
+    year_cols: dict[int, int] = {}
+    if merged:
+        # Cellule(s) fusionnée(s) : les années, dans l'ordre
+        # imprimé, vont aux colonnes de valeurs de gauche à
+        # droite. Comptes différents = géométrie illisible,
+        # on rejette plutôt que deviner.
+        if value_cols and len(header_years) == len(value_cols) \
+                and len(set(header_years)) == len(header_years):
+            year_cols = dict(zip(value_cols, header_years))
+        elif not value_cols:
+            # Lignes écrasées (libellé + valeurs dans une
+            # cellule) : colonnes synthétiques pour le
+            # découpage, l'ordre imprimé fait foi.
+            year_cols = {i + 1: y
+                         for i, y in enumerate(header_years)}
+        else:
+            return TableAnalysisResult(
+                statement_type=None, unit=None, multiplier=1.0)
+    else:
+        year_cols = {col: ys[0] for col, ys in year_cells}
+        # Étape 77 : pdfplumber décale parfois les valeurs
+        # d'une colonne par rapport à l'en-tête centré
+        # (bilan IAM : « 31-déc.-22 » en colonne 5, valeurs
+        # en colonne 6). On choisit le décalage (-1, 0, +1)
+        # qui aligne le plus de cellules NUMÉRIQUES (Étape
+        # 84 : une date d'en-tête en seconde ligne ne compte
+        # plus comme un nombre et ne tire plus le décalage).
+        def _numeric_at(offset: int) -> int:
+            count = 0
+            for row in data:
+                for col_i in year_cols:
+                    j = col_i + offset
+                    if 0 <= j < len(row) and \
+                            _is_numeric_cell(_clean_cell(row[j])):
+                        count += 1
+            return count
+
+        best_offset = max((-1, 0, 1), key=_numeric_at)
+        if best_offset and _numeric_at(best_offset) > _numeric_at(0):
+            year_cols = {
+                col_i + best_offset: year
+                for col_i, year in year_cols.items()
+            }
+        # Gardes Étape 84 — l'en-tête lu ne couvre pas les
+        # colonnes imprimées :
+        # 1. une colonne de valeurs à GAUCHE de la première
+        #    année liée = l'année courante n'a pas été lue,
+        #    la comparative prendrait sa place ;
+        # 2. une seule année liée pour deux colonnes de
+        #    valeurs ou plus = impossible de savoir laquelle
+        #    est l'année lue ;
+        # 3. aucune année liée ne tombe sur une colonne de
+        #    valeurs alors qu'il y en a = alignement raté.
+        if value_cols and (
+                min(value_cols) < min(year_cols)
+                or (len(year_cols) == 1 and len(value_cols) >= 2)
+                or not set(year_cols) & set(value_cols)):
+            return TableAnalysisResult(
+                statement_type=None, unit=None, multiplier=1.0)
 
     # Step 2: Detect unit from header row or table title
     # Étape 75 : l'unité PROPRE du tableau (sa ligne de titre
@@ -260,22 +397,8 @@ def analyze_table(
         _, table_multiplier = detect_unit(context_unit)
 
     # Step 3: Collect row labels and detect statement type
-    # Étape 77 : la colonne des libellés n'est pas toujours la
-    # première — le bilan IAM a une première colonne vide et
-    # les libellés en colonne 1 ; tout le bilan était sauté.
-    # On choisit, parmi les 3 premières colonnes, celle qui
-    # porte le plus de cellules texte non numériques.
-    def _text_cells(col: int) -> int:
-        count = 0
-        for row in rows[header_row_idx + 1:]:
-            if col < len(row):
-                cell = _clean_cell(row[col])
-                if cell and not any(ch.isdigit() for ch in cell):
-                    count += 1
-        return count
-
-    label_col = max(range(min(3, max(len(r) for r in rows))),
-                    key=_text_cells)
+    # (label_col déjà choisi à l'Étape 84, avant la liaison
+    # des colonnes d'années.)
     all_labels = [_clean_cell(rows[i][label_col]) for i in range(len(rows))
                   if rows[i] and _clean_cell(rows[i][label_col])]
 
@@ -294,6 +417,16 @@ def analyze_table(
             split = _split_collapsed_row(row, len(year_cols))
             if split is not None:
                 label, values = split
+                # Étape 84 : s'il reste un nombre à la fin du
+                # libellé découpé, la ligne imprimée portait
+                # PLUS de colonnes de valeurs que d'années
+                # liées — les valeurs pêchées sont les
+                # dernières (comparatives), pas l'année lue.
+                # Ligne sautée, jamais devinée.
+                tail = _NUMBER_AT_END_RE.search(label)
+                if tail and any(ch in tail.group(0)
+                                for ch in ",("):
+                    continue
                 expanded = [""] * max(len(row), max(year_cols) + 1)
                 expanded[0] = label
                 for value, col_i in zip(values, sorted(year_cols)):

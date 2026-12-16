@@ -440,30 +440,47 @@ _LINE_DATE_RE = re.compile(
 _LINE_YEAR_RE = re.compile(r"\b(20\d{2})\b")
 
 
+def _years_on_line(line):
+    """Les années-colonnes écrites sur UNE ligne, dans
+    l'ordre imprimé (« 31-déc-21 31-déc-20 » -> [2021,
+    2020]), sans doublon."""
+    dates = []
+    for m in _LINE_DATE_RE.finditer(line or ""):
+        yy = int(m.group(2))
+        dates.append(yy if yy > 100 else 2000 + yy)
+    bare = [int(y) for y in _LINE_YEAR_RE.findall(line or "")]
+    # Étape 84 : une seule date courte (« 31-déc-21 ») est
+    # une vraie année-colonne ; l'ancien repli « années nues »
+    # l'écrasait par une liste vide et l'état à une colonne
+    # n'était jamais lu en lignes.
+    years = dates if len(dates) >= len(bare) else bare
+    years = [y for y in years if 1980 <= y <= 2030]
+    return list(dict.fromkeys(years))
+
+
 def _line_header_years(lines):
     """Étape 50 : les années-colonnes d'un état lu en lignes,
     depuis son en-tête. Rend ([année N, année N-1], n° de la
     ligne d'en-tête) ou (None, -1). Une seule année trouvée
     donne [année, année - 1] : les états impriment presque
-    toujours l'année et sa précédente côte à côte."""
+    toujours l'année et sa précédente côte à côte.
+    Étape 84 : une ligne à DEUX années ou plus (le vrai
+    en-tête de colonnes) bat une ligne antérieure à une
+    seule année (le titre « exercice clos le 31 décembre
+    2020 » d'une page comparative inventait la paire
+    [2020, 2019] et décalait toutes les valeurs)."""
+    single = None
     for idx, line in enumerate(lines[:12]):
-        years = []
-        for m in _LINE_DATE_RE.finditer(line or ""):
-            yy = int(m.group(2))
-            years.append(yy if yy > 100 else 2000 + yy)
-        if len(years) < 2:
-            years = [int(y) for y in _LINE_YEAR_RE.findall(line or "")]
-        years = [y for y in years if 1980 <= y <= 2030]
+        deduped = _years_on_line(line)
         # Étape 77 : jusqu'à trois années — les états IFRS
         # impriment N-2, N-1, N côte à côte (Maroc Telecom) ;
         # plafonné à deux, chaque ligne (note + 3 valeurs)
         # était rejetée et la lecture en lignes rendait zéro.
-        deduped = list(dict.fromkeys(years))
         if len(deduped) >= 2:
             return deduped[:3], idx
-        if len(years) == 1:
-            return [years[0], years[0] - 1], idx
-    return None, -1
+        if len(deduped) == 1 and single is None:
+            single = ([deduped[0], deduped[0] - 1], idx)
+    return single if single is not None else (None, -1)
 
 
 # Étape 82 : marqueurs d'une section d'états BANCAIRES.
@@ -981,6 +998,17 @@ class FinancialExtractor:
         years, header_idx = _line_header_years(lines)
         if years is None:
             return results
+        # Étape 84 : l'en-tête imprimait-il vraiment toutes
+        # ses années, ou la paire [N, N-1] est-elle inventée
+        # depuis une seule année lue ? Dans le premier cas,
+        # une ligne qui ne finit que par UN nombre (alors que
+        # l'en-tête a deux colonnes) est ambiguë : cellule
+        # courante vide et comparative remplie, ou l'inverse
+        # — impossible à trancher, ligne sautée plutôt que
+        # comparative servie comme année courante (cas
+        # COSUMAR 2021). Paire inventée : l'état n'a qu'une
+        # colonne imprimée, le nombre unique est l'année N.
+        explicit_years = len(_years_on_line(lines[header_idx]))
         last_parent = None
         for line in lines[header_idx + 1:]:
             stripped = line.strip().lstrip("•·- ").strip()
@@ -1004,6 +1032,8 @@ class FinancialExtractor:
                     int(tail[0].group()) <= 99:
                 tail = tail[1:]
             if not 1 <= len(tail) <= len(years):
+                continue
+            if explicit_years >= 2 and len(tail) != len(years):
                 continue
             label = stripped[:label_end].strip(" :")
             if not 3 <= len(label) <= 70:
