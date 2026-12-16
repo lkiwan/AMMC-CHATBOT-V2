@@ -126,6 +126,15 @@ def persist_result(db, report: Report, result: ExtractionResult,
 
     # ── Financial metrics ─────────────────────────────────────────────────────
     for m in result.metrics:
+        # Étape 76 : un zéro n'est jamais stocké. Une cellule
+        # vide ou une sous-ligne à 0 (« Capitaux propres
+        # assimilés (B) ») devenait un zéro fantôme en
+        # concurrence avec la vraie ligne (69 mesurés le
+        # 16 décembre) ; un vrai 0 pour un poste clé est
+        # indiscernable d'une absence — l'absence honnête
+        # répondra.
+        if m.value == 0:
+            continue
         if m.value is not None and not is_plausible_magnitude(
                 m.value, m.unit):
             logger.warning(

@@ -69,6 +69,12 @@ METRIC_ALIASES: dict[str, list[str]] = {
         # il ne peut pas voler un libellé qui contient « ca ».
         "ca",
         "revenus", "recettes", "produit net", "total produits",
+        # Étape 76 : le libellé IFRS du chiffre d'affaires
+        # (Maroc Telecom, banques) — absent, il ne restait que
+        # la valeur segment des pages de synthèse (4 716 MMAD
+        # servi pour IAM, réel ≈ 36 000).
+        "produits des activites ordinaires",
+        "produit des activites ordinaires",
         "turnover", "revenue", "net revenue", "total revenue",
         "produits d exploitation", "produits operationnels",
     ],
@@ -477,6 +483,25 @@ def normalize_metric_name(raw_label: str) -> str | None:
         return None
     if folded.startswith(("croissance ", "evolution ",
                            "variation du ", "variation des ")):
+        return None
+
+    # Étape 76 : une SOUS-LIGNE du bilan n'est pas le poste
+    # parent. Cas réels IAM (vérification du 16 décembre) :
+    # « Capitaux propres assimilés (B) » = 0 devenait les
+    # capitaux propres, « Résultat net en instance
+    # d'affectation (b) » = 0 le résultat net, « Moins :
+    # Capital souscrit non appelé » le capital. Nuance PCG :
+    # « Capitaux propres ET assimilés » est le TOTAL du
+    # passif — seul « capitaux propres assimilés » sans
+    # « et » est la sous-ligne.
+    if any(marker in folded for marker in (
+            "en instance daffectation",
+            "en instance d affectation",
+            "capital souscrit non appele",
+            "variations des comptes courants",
+            "capitaux propres assimiles")):
+        return None
+    if folded.lstrip(". ").startswith("moins"):
         return None
 
     found = _match_label(folded)
