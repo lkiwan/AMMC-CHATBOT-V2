@@ -344,3 +344,16 @@ def test_sync_company_aliases(db81):
     assert ocp.status == "non_cotee" and ocp.company_id is None
     bmce = db.query(CompanyAlias).filter_by(alias_folded="bmce").one()
     assert bmce.status == "ancien_nom"
+
+
+def test_ocp_listing_question_boundary_even_if_in_corpus(monkeypatch):
+    """OCP est dans le corpus (obligataire) mais non cotée en
+    actions : la question de cotation reçoit la frontière."""
+    import api.chat as chat
+    monkeypatch.setattr(chat, "_resolve_company", lambda q, s: "ocp")
+    ans = chat._unknown_company_answer(
+        "wach ocp cotée ? bghit nchri actions ocp")
+    assert ans is not None
+    assert "OCP" in ans[0]
+    # question de chiffre : chemin normal (pas de frontière)
+    assert chat._unknown_company_answer("rn ocp 2024") is None

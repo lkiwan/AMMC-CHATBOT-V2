@@ -1053,8 +1053,6 @@ def _unknown_company_answer(question: str):
     reçoivent leur réponse préparée, y compris pour une
     question de cotation sans indicateur (« wach ocp
     cotée ? »)."""
-    if _resolve_company(question, None) is not None:
-        return None
     from extraction.vocabulary import (
         normalize_metric_name_fuzzy as normalize_metric_name,
     )
@@ -1068,22 +1066,31 @@ def _unknown_company_answer(question: str):
     )
     from api.company_aliases import boundary_match
 
+    # Étape 81 suite : la frontière se vérifie AVANT la société
+    # connue — OCP est dans le corpus (émetteur obligataire
+    # AMMC) mais n'est pas cotée en actions : « wach ocp
+    # cotée ? » doit recevoir la réponse préparée, tandis
+    # qu'une question de chiffre suit le chemin normal.
     boundary = boundary_match(question)
+    known = _resolve_company(question, None) is not None
     if boundary is not None:
         listing_words = (
             "cotee", "cote", "bourse", "action", "actions",
             "investir", "investissement", "acheter", "nchri",
         )
         folded = _fold(question)
-        if has_request or any(
+        listing_q = any(
             re.search(rf"\b{w}\b", folded) for w in listing_words
-        ):
+        )
+        if listing_q or (has_request and not known):
             return (
                 f"**{boundary.alias.upper() if len(boundary.alias) <= 4 else boundary.alias.title()}** : "
                 f"{boundary.note_fr}. Posez-moi une question sur "
                 f"une société cotée — par exemple : « Quel est le "
                 f"résultat net de COSUMAR en 2024 ? »"
             ), []
+    if known:
+        return None
     unknown = _named_unknown_company(question) or _terse_unknown_company(question)
     if unknown is None:
         return None
