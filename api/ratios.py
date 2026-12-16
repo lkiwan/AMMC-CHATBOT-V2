@@ -420,13 +420,29 @@ def _bfr_absent(company, wanted, years):
             f"{company.name} : non calculable depuis la base "
             f"structurée.**"
         )
-    body = (
-        "Le calcul demande l'actif circulant hors trésorerie et "
-        "le passif circulant de la même année ; ces composantes "
-        "ne figurent pas dans la base structurée pour cette "
-        "société"
-        + (f" en {wanted}." if wanted is not None else ".")
-    )
+    if getattr(company, "sector", None) == "Banques":
+        # Le BFR est un concept d'entreprise industrielle ou
+        # commerciale (stock + créances clients − dettes
+        # fournisseurs) ; le bilan d'une banque (crédits,
+        # dépôts) ne contient pas ces lignes — question réelle
+        # d'Omar le 16 décembre : « but why can't calculate it ? »
+        body = (
+            "Le BFR mesure l'argent bloqué dans le stock et les "
+            "factures clients impayées, moins les factures "
+            "fournisseurs pas encore payées : c'est un concept "
+            "d'entreprise industrielle ou commerciale. Le bilan "
+            "d'une banque (crédits accordés, dépôts reçus) ne "
+            "contient pas ces lignes, donc le calcul ne s'y "
+            "applique pas."
+        )
+    else:
+        body = (
+            "Le calcul demande l'actif circulant hors trésorerie et "
+            "le passif circulant de la même année ; ces composantes "
+            "ne figurent pas dans la base structurée pour cette "
+            "société"
+            + (f" en {wanted}." if wanted is not None else ".")
+        )
     if years:
         body += (
             f" Années calculables pour {company.name} : "
