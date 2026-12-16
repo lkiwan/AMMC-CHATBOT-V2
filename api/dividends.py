@@ -177,7 +177,11 @@ def dividend_answer(question, company_normalized, year=None):
     # baisse ? ») n'est pas une demande de chiffre.
     if any(word in da._fold(question) for word in da._EXCLUDED):
         return None
-    if len(da._companies_in_question(question)) >= 2:
+    try:
+        named = da._companies_in_question(question)
+    except Exception:
+        named = []
+    if len(named) >= 2:
         return None  # comparaison : metric_answer s'en charge
     wanted = da._wanted_year(year)
     per_share = _wants_per_share(question)
@@ -189,6 +193,13 @@ def dividend_answer(question, company_normalized, year=None):
                 .filter(da.Company.normalized_name == company_normalized)
                 .first()
             )
+            if company is None:
+                # Même tolérance que les tableaux d'états :
+                # underscores/espaces ignorés entre le slug du
+                # chat et celui de la base.
+                from api.statement_tables import _find_company
+
+                company = _find_company(db, company_normalized)
             if company is None:
                 return None
             # Étape 82 : les événements datés d'abord (exercice
@@ -280,8 +291,30 @@ def dividend_answer(question, company_normalized, year=None):
         finally:
             db.close()
     except Exception as exc:
+        # Étape 83 : la couche a RECONNU une demande de
+        # dividende pour une société nommée — elle ne rend
+        # jamais la main au modèle (batterie Étape 82 :
+        # Wafa Assurance ×3 et BMCI partis en refus LLM sur
+        # une exception avalée). Absence honnête à la place.
         print(f"[dividende] indisponible ({type(exc).__name__}: {exc})")
-        return None
+        # Base injoignable : la recherche texte peut encore
+        # répondre, on rend la main (comportement historique).
+        # Toute autre exception est un défaut de données/code
+        # sur une demande reconnue : absence honnête.
+        if "OperationalError" in type(exc).__name__ or \
+                "connection" in str(exc).lower():
+            return None
+        wanted = da._wanted_year(year)
+        head = (
+            f"**Dividende ({wanted}) : non disponible dans la "
+            f"base structurée.**" if wanted is not None else
+            "**Dividende : non disponible dans la base "
+            "structurée.**")
+        return (
+            head + "\n\nLe dividende de cette société n'a pas "
+            "pu être lu en base structurée pour cette année. "
+            "Demandez par exemple son résultat net ou son "
+            "bilan.", [])
 
 
 def _absent(company, wanted, dps_rows, total_rows, events=None):

@@ -340,6 +340,47 @@ def _render_bank_template(spec, company, year, db):
     return "\n".join(lines), source
 
 
+def _render_from_metrics(spec, company, year, db):
+    """Étape 83 : l'état rendu depuis financial_metrics quand
+    la table large est absente (construite à l'extraction en
+    excluant la quarantaine — un CPC quarantainé en famille
+    à l'Étape 82 n'existait plus en table large, « cpc
+    managem 2024 » répondait absence alors que les lignes
+    sont en base). Même picker que les chiffres simples :
+    quarantaine et magnitudes absurdes exclues, ≥ 3 lignes."""
+    from api import direct_answers as da
+
+    rows = []
+    for name, label in spec["fields"]:
+        row = da._best_rows(db, company, name).get(year)
+        if row is None:
+            continue
+        mad = da.row_mad(row)
+        if mad is None or mad == 0:
+            continue
+        rows.append((label, row, mad))
+    if len(rows) < _MIN_ROWS:
+        return None
+    unit_label, divisor = da._display_unit(
+        [mad for _l, _r, mad in rows])
+    lines = [
+        f"### {spec['title']} — {company.name} ({year})",
+        "",
+        f"| Ligne | Montant ({unit_label}) |",
+        "| --- | --- |",
+    ]
+    for label, _row, mad in rows:
+        lines.append(f"| {label} | {_fmt(mad / divisor)} |")
+    source = da._source_for(db, company, rows[0][1])
+    lines += [
+        "",
+        f"Données structurées extraites du rapport annuel "
+        f"(p.{source['page']}) — chiffres recopiés de la "
+        f"base, sans calcul du modèle.",
+    ]
+    return "\n".join(lines), source
+
+
 def _render_report(spec: dict, company: Company, report: Report,
                    db) -> tuple[str, dict] | None:
     """Le tableau d'UN rapport, s'il est utilisable (état présent
@@ -372,6 +413,7 @@ def _statement_absent(spec, company, reports, wanted, db):
         r.year for r in reports
         if _render_report(spec, company, r, db)
         or _render_bank_template(spec, company, r.year, db)
+        or _render_from_metrics(spec, company, r.year, db)
     })
     title = spec["title"]
     if wanted is not None:
@@ -430,6 +472,9 @@ def _build_answer(spec: dict, company_normalized: str,
                 block = _render_report(spec, company, report, db)
                 if block is not None:
                     return block[0], [block[1]]
+            block = _render_from_metrics(spec, company, wanted, db)
+            if block is not None:
+                return block[0], [block[1]]
             return _statement_absent(spec, company, reports, wanted, db)
         # « Tous » (aucune année) : un tableau PAR année, de la
         # plus ancienne à la plus récente — la réponse contient
@@ -440,6 +485,7 @@ def _build_answer(spec: dict, company_normalized: str,
             block = (
                 _render_bank_template(spec, company, report.year, db)
                 or _render_report(spec, company, report, db)
+                or _render_from_metrics(spec, company, report.year, db)
             )
             if block is not None:
                 blocks.append(block[0])

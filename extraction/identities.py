@@ -79,16 +79,35 @@ def check_identities(metrics) -> IdentityReport:
     marque la quarantaine en place (m.quarantined,
     m.quarantine_reason). Rend le rapport complet.
 
-    Quarantaine = toutes les lignes de l'état fautif
-    (même scope/cadre/année, même famille d'état : bilan ou
-    CPC), pas seulement les ingrédients de l'identité : si
-    le bilan ne boucle pas, aucune de ses lignes n'est
-    servable en confiance."""
+    Quarantaine = les seuls ingrédients de l'identité cassée
+    (Étape 83 : la quarantaine de famille entière a fait
+    chuter la batterie 54,3 % → 48,9 % — un bilan qui ne
+    boucle pas tuait aussi le CA et le RN du CPC, et une
+    identité RN cassée tuait tout le CPC de MANAGEM). Une
+    identité ne dit pas QUEL ingrédient est faux ; elle
+    n'incrimine que ses ingrédients, jamais les lignes
+    voisines, qui gardent leurs propres gardes (magnitude,
+    arbitrage d'échelle, dénominateur négatif).
+
+    Scope « inconnu » : consolidé et social y sont mélangés
+    par construction, une identité cassée n'y est pas
+    attribuable (écarts de 106 % observés) — on ne juge pas,
+    on ne quarantine pas."""
     groups: dict[tuple, dict[str, object]] = {}
     for m in metrics:
         key = (getattr(m, "scope", "inconnu") or "inconnu",
                getattr(m, "framework", None), m.year)
-        groups.setdefault(key, {})[m.normalized_name] = m
+        group = groups.setdefault(key, {})
+        current = group.get(m.normalized_name)
+        # Même nom, deux états (minoritaires bilan = stock,
+        # minoritaires CPC = flux) : l'ingrédient d'identité
+        # doit venir de l'état de l'identité. À état égal, la
+        # confiance tranche — jamais le dernier arrivé.
+        if current is None or (
+            float(getattr(m, "confidence", 0) or 0)
+            > float(getattr(current, "confidence", 0) or 0)
+        ):
+            group[m.normalized_name] = m
 
     report = IdentityReport()
 
@@ -108,33 +127,35 @@ def check_identities(metrics) -> IdentityReport:
                     return converted
         return 0.0
 
-    def judge(name, key, group, family, left, right, detail):
+    def judge(name, key, group, ingredients, left, right,
+              detail, tolerance=None):
         scope, framework, year = key
         if left is None or right is None:
             report.results.append(IdentityResult(
                 name, scope, framework, year, None,
                 detail="ingrédient absent ou unité inconnue"))
             return
-        passed = _close(left, right, rounding(group, *detail[1]))
+        if scope == "inconnu":
+            # Consolidé + social mélangés : échec non
+            # attribuable, aucune quarantaine (Étape 83).
+            report.results.append(IdentityResult(
+                name, scope, framework, year, None,
+                detail="scope inconnu : identité non jugeable"))
+            return
+        if tolerance is not None:
+            passed = abs(left - right) <= max(
+                tolerance * max(abs(left), abs(right)),
+                rounding(group, *detail[1]))
+        else:
+            passed = _close(left, right,
+                            rounding(group, *detail[1]))
         result = IdentityResult(
             name, scope, framework, year, passed,
             discrepancy_pct=_pct(left, right),
             detail=detail[0])
         report.results.append(result)
         if not passed:
-            reason = (
-                f"identité {name} cassée ({scope}, {year}) : "
-                f"{detail[0]} — écart "
-                f"{result.discrepancy_pct} %"
-            )
-            for m in group.values():
-                if _family(m) == family:
-                    m.quarantined = True
-                    m.quarantine_reason = (
-                        f"{m.quarantine_reason} ; {reason}"
-                        if getattr(m, "quarantine_reason", None)
-                        else reason
-                    )
+            _quarantine(group, ingredients, result)
 
     for key, group in sorted(groups.items(),
                              key=lambda kv: (str(kv[0][0]),
@@ -144,112 +165,151 @@ def check_identities(metrics) -> IdentityReport:
         # imprimé inclut les capitaux propres (présentation
         # marocaine) ; certaines extractions stockent le
         # passif hors CP — les deux lectures sont acceptées,
-        # une seule doit boucler.
+        # une seule doit boucler. Sans capitaux propres et
+        # passif < actif, la lecture « hors CP » est possible
+        # et non jugeable : on ne quarantine pas sur une
+        # ambiguïté de sémantique (Étape 83).
         assets = mad(group, "total_assets")
         liab = mad(group, "total_liabilities")
         equity = mad(group, "equity")
+        bilan_ing = ("total_assets", "total_liabilities", "equity")
         if assets is not None and liab is not None:
             if _close(assets, liab, rounding(group, "total_assets")):
-                judge("actif_egal_passif", key, group, "bilan",
+                judge("actif_egal_passif", key, group, bilan_ing,
                       assets, liab,
                       ("total actif = total passif",
                        ("total_assets", "total_liabilities")))
-            elif equity is not None:
-                judge("actif_egal_passif", key, group, "bilan",
+            elif equity is not None and _close(
+                    assets, liab + equity,
+                    rounding(group, "total_assets")):
+                judge("actif_egal_passif", key, group, bilan_ing,
                       assets, liab + equity,
                       ("total actif = passif + capitaux propres",
                        ("total_assets", "total_liabilities")))
+            elif equity is None and liab < assets:
+                judge("actif_egal_passif", key, group, bilan_ing,
+                      None, None,
+                      ("passif hors CP possible, CP absent", ()))
+            elif equity is not None:
+                # Les deux lectures échouent : on juge contre
+                # la plus proche, l'écart rapporté est le vrai.
+                right = (liab if abs(assets - liab)
+                         <= abs(assets - liab - equity)
+                         else liab + equity)
+                judge("actif_egal_passif", key, group, bilan_ing,
+                      assets, right,
+                      ("total actif = total passif",
+                       ("total_assets", "total_liabilities")))
             else:
-                judge("actif_egal_passif", key, group, "bilan",
+                judge("actif_egal_passif", key, group, bilan_ing,
                       assets, liab,
                       ("total actif = total passif",
                        ("total_assets", "total_liabilities")))
         else:
-            judge("actif_egal_passif", key, group, "bilan",
+            judge("actif_egal_passif", key, group, bilan_ing,
                   assets, liab,
                   ("total actif = total passif",
                    ("total_assets", "total_liabilities")))
 
-        # CPC bancaire : PNB − charges générales − dotations
-        # = RBE (charges stockées en magnitude positive).
+        # CPC bancaire : PNB − charges = RBE. Selon les
+        # banques, les dotations aux amortissements sont
+        # DÉJÀ dans les charges générales ou imprimées à
+        # part : les deux formules sont acceptées, une seule
+        # doit boucler (Étape 83 — l'ancienne formule unique
+        # cassait de 4 à 12 % sur des CPC corrects et
+        # quarantainait le PNB de CIH 2024). Le PNB lui-même
+        # n'est pas quarantainé : c'est le chiffre-titre, il
+        # a ses gardes (magnitude, arbitrage d'échelle) ;
+        # l'identité incrimine les lignes de charges/RBE.
         pnb = mad(group, "net_banking_income")
         charges = mad(group, "general_operating_expenses")
         dotations = mad(group, "depreciation_amortization")
         rbe = mad(group, "gross_operating_income")
+        pnb_ing = ("general_operating_expenses",
+                   "depreciation_amortization",
+                   "gross_operating_income")
         if None not in (pnb, charges, rbe):
-            judge("pnb_charges_rbe", key, group, "cpc",
-                  pnb - abs(charges) - abs(dotations or 0.0), rbe,
-                  ("PNB − charges générales − dotations = RBE",
+            sans_dot = pnb - abs(charges)
+            avec_dot = sans_dot - abs(dotations or 0.0)
+            left = (sans_dot
+                    if abs(sans_dot - rbe) <= abs(avec_dot - rbe)
+                    else avec_dot)
+            judge("pnb_charges_rbe", key, group, pnb_ing,
+                  left, rbe,
+                  ("PNB − charges générales (− dotations) = RBE",
                    ("net_banking_income",
                     "gross_operating_income")))
         else:
-            judge("pnb_charges_rbe", key, group, "cpc",
+            judge("pnb_charges_rbe", key, group, pnb_ing,
                   None, None, ("PNB − charges = RBE", ()))
 
         # CPC bancaire : RBE − coût du risque ≈ résultat
         # d'exploitation (d'autres lignes mineures peuvent
         # s'intercaler selon les banques : tolérance élargie
-        # à 2 % pour cette identité).
+        # à 2 % pour cette identité). Ingrédients seulement.
         cost = mad(group, "cost_of_risk")
         operating = mad(group, "operating_income")
         if None not in (rbe, cost, operating):
-            left = rbe - abs(cost)
-            scope, framework, year = key
-            passed = abs(left - operating) <= max(
-                0.02 * max(abs(left), abs(operating)),
-                rounding(group, "gross_operating_income"))
-            result = IdentityResult(
-                "rbe_cout_risque_exploitation", scope, framework,
-                year, passed,
-                discrepancy_pct=_pct(left, operating),
-                detail="RBE − coût du risque = résultat "
-                       "d'exploitation")
-            report.results.append(result)
-            if not passed:
-                _quarantine(group, "cpc", result)
+            judge("rbe_cout_risque_exploitation", key, group,
+                  ("cost_of_risk", "gross_operating_income",
+                   "operating_income"),
+                  rbe - abs(cost), operating,
+                  ("RBE − coût du risque = résultat "
+                   "d'exploitation",
+                   ("gross_operating_income",)),
+                  tolerance=0.02)
         else:
             judge("rbe_cout_risque_exploitation", key, group,
-                  "cpc", None, None,
+                  ("cost_of_risk",), None, None,
                   ("RBE − coût du risque = exploitation", ()))
 
-        # Résultat net = part du groupe + minoritaires.
+        # Résultat net = part du groupe + minoritaires (flux).
+        # Piège homonyme : « part des minoritaires » au bilan
+        # est un STOCK de capitaux propres, souvent ≫ le RN ;
+        # si les minoritaires dépassent le RN en magnitude ou
+        # viennent du bilan, ce n'est pas le flux — identité
+        # non jugeable (Étape 83, cas MANAGEM).
         rn = mad(group, "net_income")
         rnpg = mad(group, "net_income_group_share")
         minorities = mad(group, "minority_interests")
-        if None not in (rn, rnpg, minorities):
-            judge("rn_rnpg_minoritaires", key, group, "cpc",
+        min_metric = group.get("minority_interests")
+        minorities_stock = (
+            minorities is not None
+            and rn is not None
+            and (abs(minorities) > abs(rn)
+                 or (min_metric is not None
+                     and getattr(min_metric, "statement_type", "")
+                     == "balance_sheet")))
+        if None not in (rn, rnpg, minorities) \
+                and not minorities_stock:
+            judge("rn_rnpg_minoritaires", key, group,
+                  ("net_income_group_share", "minority_interests"),
                   rn, rnpg + minorities,
                   ("RN = RNPG + minoritaires",
                    ("net_income", "net_income_group_share")))
         else:
-            judge("rn_rnpg_minoritaires", key, group, "cpc",
-                  None, None, ("RN = RNPG + minoritaires", ()))
+            judge("rn_rnpg_minoritaires", key, group,
+                  ("minority_interests",), None, None,
+                  ("RN = RNPG + minoritaires", ()))
 
     return report
 
 
-def _family(metric) -> str:
-    """bilan ou cpc — la famille d'état d'une ligne, pour
-    quarantainer l'état entier, pas le rapport entier."""
-    stmt = getattr(metric, "statement_type", "") or ""
-    if stmt == "balance_sheet":
-        return "bilan"
-    if stmt == "income_statement":
-        return "cpc"
-    return stmt
-
-
-def _quarantine(group, family, result: IdentityResult) -> None:
+def _quarantine(group, ingredients, result: IdentityResult) -> None:
+    """Quarantaine des seuls ingrédients incriminés
+    (Étape 83) — jamais la famille d'état entière."""
     reason = (
         f"identité {result.name} cassée "
         f"({result.scope}, {result.year}) : {result.detail} "
         f"— écart {result.discrepancy_pct} %"
     )
-    for m in group.values():
-        if _family(m) == family:
-            m.quarantined = True
-            m.quarantine_reason = (
-                f"{m.quarantine_reason} ; {reason}"
-                if getattr(m, "quarantine_reason", None)
-                else reason
-            )
+    for name in ingredients:
+        m = group.get(name)
+        if m is None:
+            continue
+        m.quarantined = True
+        m.quarantine_reason = (
+            f"{m.quarantine_reason} ; {reason}"
+            if getattr(m, "quarantine_reason", None)
+            else reason
+        )

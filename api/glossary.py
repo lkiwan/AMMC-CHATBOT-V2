@@ -168,10 +168,22 @@ _TERMS = (
 )
 
 
-def definition_answer(question: str):
+def definition_answer(question: str, company_named: bool = False):
     """(texte, sources) si la question demande la définition
     d'un terme connu, sinon None. L'alias le plus long gagne
-    (« dividende par action » avant « dividende »)."""
+    (« dividende par action » avant « dividende »).
+
+    Étape 83 : une société nommée = intention de chiffre,
+    jamais une définition — « What is the net income of
+    COSUMAR in 2024? » recevait la définition du résultat
+    net (batterie Étape 82) parce que « what is » est un
+    marqueur. Le chat passe company_named (société résolue
+    dans la question) ; une année écrite bloque aussi, dans
+    toutes les langues."""
+    if company_named:
+        return None
+    if re.search(r"\b(?:19|20)\d{2}\b", question or ""):
+        return None
     folded = " " + _fold(question).strip() + " "
     if not any(marker in folded for marker in _MARKERS):
         return None

@@ -252,15 +252,19 @@ def test_identities_pass_and_fail():
     broken = [
         _extracted("total_assets", 590_000_000),
         _extracted("total_liabilities", 380_852_248),
+        _extracted("equity", 59_792_421),
         _extracted("customer_deposits", 380_852_248),
         _extracted("net_income", 6_156_766, "income_statement"),
     ]
     report = check_identities(broken)
     assert [r.name for r in report.failures] == [
         "actif_egal_passif"]
-    # Le bilan est en quarantaine, le CPC non.
-    assert all(m.quarantined for m in broken[:3])
+    # Étape 83 : seuls les ingrédients de l'identité sont
+    # quarantainés — les dépôts (ligne voisine) et le CPC
+    # restent servables.
+    assert broken[0].quarantined and broken[1].quarantined
     assert not broken[3].quarantined
+    assert not broken[4].quarantined
     assert "actif_egal_passif" in broken[0].quarantine_reason
 
 

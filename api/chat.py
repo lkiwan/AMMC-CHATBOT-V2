@@ -1293,7 +1293,9 @@ def answer_stream(
     # Étape 80 : les définitions (« c'est quoi le BFR ? »)
     # viennent du glossaire, jamais de la recherche — une
     # définition ne dépend d'aucun rapport (batterie : 0/4).
-    glossary = definition_answer(question)
+    glossary = definition_answer(
+        question,
+        company_named=_resolve_company(question, None) is not None)
     if glossary is not None:
         yield glossary
         return
@@ -1396,7 +1398,9 @@ def answer_stream_tokens(
         return
 
     # Étape 80 : glossaire, comme dans answer_stream.
-    glossary = definition_answer(question)
+    glossary = definition_answer(
+        question,
+        company_named=_resolve_company(question, None) is not None)
     if glossary is not None:
         text, sources = glossary
         yield (text, None)

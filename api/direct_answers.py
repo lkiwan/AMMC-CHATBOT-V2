@@ -452,7 +452,15 @@ def _sane_rows(rows, metric=None):
         mad = row_mad(row)
         if mad is not None and abs(mad) > _MAX_PLAUSIBLE_MAD:
             continue
-        if mad is None and row.value is not None and abs(float(row.value)) > 1e13:
+        # Étape 83 : unité inconnue, la borne brute passe de
+        # 1e13 à 5e11. Un nombre collé de deux colonnes KMAD
+        # (cas réel batterie Étape 82 : « rn managem 2021 »
+        # = 859 162 259 528, soit 859 162 + 259 528 fusionnés)
+        # passait sous 1e13. Aucun montant KMAD réel
+        # n'approche 5e11 (le bilan d'Attijariwafa ≈ 7e8
+        # KMAD) ; une ligne sans unité au-delà est un collé,
+        # pas un montant en MAD — ceux-là portent leur unité.
+        if mad is None and row.value is not None and abs(float(row.value)) > 5e11:
             continue
         sane.append(row)
     years_with_value = {r.year for r in sane if r.value}
