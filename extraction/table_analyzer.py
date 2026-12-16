@@ -155,23 +155,33 @@ def analyze_table(
         return TableAnalysisResult(statement_type=None, unit=None, multiplier=1.0)
 
     # Step 2: Detect unit from header row or table title
-    table_unit = context_unit
+    # Étape 75 : l'unité PROPRE du tableau (sa ligne de titre
+    # ou son en-tête) bat l'unité de contexte de la page.
+    # Avant, le contexte était posé d'abord et les premières
+    # lignes n'étaient lues que s'il était vide : une page
+    # dont l'en-tête annonce « milliers » (comptes sociaux)
+    # étiquetait KMAD un tableau consolidé imprimé « en
+    # millions de dirhams » — cas IAM, résultat net d'échelle
+    # MMAD stocké KMAD. Le contexte ne sert plus que de repli.
+    # Un « % » d'en-tête (« % variation ») n'est jamais
+    # l'unité d'un tableau de montants : avant, il remplaçait
+    # le contexte et toutes les lignes partaient étiquetées
+    # « % », puis jetées par la garde de l'Étape 29.
+    table_unit = None
     table_multiplier = 1.0
-    if header_row_idx >= 0:
-        header_text = " ".join(_clean_cell(c) for c in rows[header_row_idx])
-        detected_unit, detected_mult = detect_unit(header_text)
-        if detected_unit:
-            table_unit = detected_unit
-            table_multiplier = detected_mult
-    # Also scan first 2 rows for unit
-    if table_unit is None:
-        for row in rows[:3]:
-            row_text = " ".join(_clean_cell(c) for c in row)
-            u, m = detect_unit(row_text)
-            if u:
-                table_unit = u
-                table_multiplier = m
-                break
+    for row in rows[:header_row_idx + 1]:
+        row_text = " ".join(_clean_cell(c) for c in row)
+        u, m = detect_unit(row_text)
+        if u and u != "%":
+            table_unit = u
+            table_multiplier = m
+            break
+    if table_unit is None and context_unit and context_unit != "%":
+        table_unit = context_unit
+        # Le multiplicateur doit suivre l'unité de contexte :
+        # il restait à 1,0 et écrasait ensuite celui, juste,
+        # de parse_value_with_unit.
+        _, table_multiplier = detect_unit(context_unit)
 
     # Step 3: Collect row labels and detect statement type
     label_col = 0  # assume first column is label

@@ -50,6 +50,15 @@ _UNIT_REGISTRY: dict[str, tuple[str, float]] = {
     "milliers de mad": ("KMAD", 1_000.0),
     "kmdh":   ("KMAD",  1_000.0),
     "k.dh":   ("KMAD",  1_000.0),
+    # Étape 75 : formes réelles qui tombaient sur une unité
+    # 1 000 à 1 000 000 de fois trop petite par correspondance
+    # partielle — « MDhs » contient « dhs » (MAD) et « BMMAD »
+    # contient « mmad » (MMAD) : l'abréviation complète doit
+    # exister dans le registre pour gagner.
+    "kdhs":   ("KMAD",  1_000.0),
+    "milliers de dh": ("KMAD", 1_000.0),
+    "milliers dh": ("KMAD", 1_000.0),
+    "millier de dirhams": ("KMAD", 1_000.0),
     # Millions
     "mdh":    ("MMAD",  1_000_000.0),
     "mmad":   ("MMAD",  1_000_000.0),
@@ -64,8 +73,16 @@ _UNIT_REGISTRY: dict[str, tuple[str, float]] = {
     "millions mad": ("MMAD",        1_000_000.0),
     "mio":    ("MMAD",  1_000_000.0),
     "mio dh": ("MMAD",  1_000_000.0),
+    "mdhs":   ("MMAD",  1_000_000.0),
+    "millions de dh": ("MMAD", 1_000_000.0),
+    "millions dh": ("MMAD", 1_000_000.0),
+    "million de dirhams": ("MMAD", 1_000_000.0),
     # Billions
     "bmdh":   ("BMMAD", 1_000_000_000.0),
+    "bmmad":  ("BMMAD", 1_000_000_000.0),
+    "milliards de dh": ("BMMAD", 1_000_000_000.0),
+    "milliards dh": ("BMMAD", 1_000_000_000.0),
+    "milliard de dirhams": ("BMMAD", 1_000_000_000.0),
     "milliard": ("BMMAD", 1_000_000_000.0),
     "milliards": ("BMMAD",1_000_000_000.0),
     "milliards de dirhams": ("BMMAD", 1_000_000_000.0),
@@ -106,7 +123,19 @@ def detect_unit(text: str) -> tuple[str | None, float]:
     pour que « millions de dirhams » gagne sur « dirhams »."""
     normalized = " ".join(text.lower().split())
     for pat in _UNIT_PATTERNS:
-        if pat in normalized:
+        # Étape 75 : correspondance en MOT ENTIER pour les
+        # motifs alphabétiques. La recherche par contenu
+        # trouvait « dh » dans « adhésion » (unité MAD
+        # inventée) et « dhs » dans « MDhs » avant « mdh »
+        # (millions lus comme des dirhams). Un chiffre collé
+        # devant reste accepté (« 1245MDH ») : seule une
+        # LETTRE voisine disqualifie.
+        if pat[0].isalpha():
+            hit = re.search(
+                rf"(?<![a-z]){re.escape(pat)}(?![a-z])", normalized)
+        else:
+            hit = pat in normalized
+        if hit:
             canonical, multiplier = _UNIT_REGISTRY[pat]
             return canonical, multiplier
     return None, 1.0
@@ -136,7 +165,11 @@ def parse_number(text: str) -> Optional[float]:
         return None
 
     original = text
-    text = text.strip()
+    # Étape 75 : les espaces insécables des PDF (U+00A0,
+    # U+202F, U+2009) sont des séparateurs de milliers comme
+    # l'espace ordinaire — sans cette normalisation,
+    # « 1\u00a0245 » rendait None et le chiffre était perdu.
+    text = re.sub(r"[\u00a0\u202f\u2009]", " ", text).strip()
 
     # Reject non-numeric placeholders
     _NULLISH = {"n/a", "na", "—", "-", "–", "néant", "nd", "ns", "/", "...", "nc", "non communiqué"}
@@ -172,6 +205,29 @@ def parse_number(text: str) -> Optional[float]:
     # Determine thousands separator vs decimal separator:
     # French: "1 245,50" or "1.245,50" (dot = thousands, comma = decimal)
     # International: "1,245.50" (comma = thousands, dot = decimal)
+
+    # Étape 75 : deux nombres COLLÉS dans une cellule ne sont
+    # pas un nombre. Cas réels de la batterie du 16 décembre :
+    # deux colonnes fusionnées par pdfplumber (« 36 000 34 500 »
+    # lu 3600034500, « 1 245,50 987,30 » lu 12455098730) —
+    # servis ensuite comme des montants. Un nombre français
+    # imprimé groupe ses milliers par 3 exactement ; tout
+    # groupe d'une autre taille signe la fusion de deux
+    # valeurs, et on rend None (absence honnête) plutôt qu'un
+    # monstre. La forme anglaise à virgules de milliers
+    # (« 1,245,678.50 ») reste acceptée telle quelle.
+    if text.count(",") >= 2 and not re.fullmatch(
+            r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", text):
+        return None
+    if " " in text:
+        groups = text.split(" ")
+        grouping_ok = (
+            re.fullmatch(r"\d{1,3}(?:\.\d{3})*", groups[0]) is not None
+            and all(re.fullmatch(r"\d{3}", g) for g in groups[1:-1])
+            and re.fullmatch(r"\d{3}(?:[.,]\d+)?", groups[-1]) is not None
+        )
+        if not grouping_ok:
+            return None
 
     # Count dots and commas
     n_dots = text.count(".")

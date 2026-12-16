@@ -39,7 +39,7 @@ from typing import Optional
 
 import pdfplumber
 
-from .confidence import calculate_confidence
+from .confidence import calculate_confidence, is_plausible_magnitude
 from .normalizer import detect_unit, parse_number, parse_value_with_unit
 from .ocr_detector import needs_ocr
 from .table_analyzer import MetricCell, analyze_table
@@ -71,6 +71,13 @@ class ExtractedMetric:
     confidence: float = 0.5
     extraction_method: str = "table"
     validation_warning: Optional[str] = None
+    # Étape 75 : la valeur vient-elle d'une page d'ÉTAT
+    # financier (titre bilan / CPC / flux) ? Sert au
+    # dédoublonnage : à confiance égale, le total du vrai
+    # état bat un chiffre de rapport d'activité (segment,
+    # trimestre) lu plus tôt dans le rapport. Non persisté :
+    # le choix se fait avant l'écriture en base.
+    from_statement_page: bool = False
 
 
 @dataclass
@@ -168,6 +175,17 @@ _BREAKDOWN_PAGE_MARKERS = (
     "par secteur d activite",
     "ventilation par pole",
     "ventilation par secteur",
+    # Étape 75 : les mêmes ventilations sous leurs autres
+    # noms IFRS — « information par segment » est la forme
+    # la plus courante dans les annexes consolidées.
+    "information par segment",
+    "informations par segment",
+    "par segment d activite",
+    "segments operationnels",
+    "secteurs operationnels",
+    "information par zone geographique",
+    "ventilation du chiffre d affaires",
+    "repartition du chiffre d affaires",
 )
 
 
@@ -266,6 +284,38 @@ def _is_annex_page(page_text: str) -> bool:
         or _is_transition_page(page_text)
         or _is_partial_scope_page(page_text)
     )
+
+
+# Étape 75 : déclaration d'unité d'une page, sous ses formes
+# explicites seulement (« en millions de dirhams », « (en
+# MDH) »…). Texte PLIÉ (sans accents, ponctuation en espaces).
+_UNIT_DECLARATION_RE = re.compile(
+    r"\ben (milliers|millions|milliards) de (?:dirhams|mad|dh)\b"
+    r"|\ben (kdh|mdh|kmad|mmad|bmmad)\b"
+)
+_DECLARATION_UNITS = {
+    "milliers": "KMAD", "millions": "MMAD", "milliards": "BMMAD",
+    "kdh": "KMAD", "mdh": "MMAD", "kmad": "KMAD",
+    "mmad": "MMAD", "bmmad": "BMMAD",
+}
+
+
+def _page_unit_declaration(page_text: str) -> tuple[Optional[str], bool]:
+    """L'unité DÉCLARÉE sur la page, cherchée dans tout son
+    texte — pas seulement ses 300 premiers caractères, où le
+    titre et l'unité de l'état ne tiennent pas toujours
+    (22 % des lignes en base n'ont aucune unité). Rend
+    (unité, ambigu) : si la page déclare DEUX échelles
+    (comptes sociaux en milliers et consolidés en millions
+    sur la même feuille), on ne devine pas — ambigu=True et
+    chaque tableau devra porter sa propre unité."""
+    found = set()
+    for line in (page_text or "").split("\n"):
+        for m in _UNIT_DECLARATION_RE.finditer(_fold(line)):
+            found.add(_DECLARATION_UNITS[m.group(1) or m.group(2)])
+    if len(found) == 1:
+        return found.pop(), False
+    return None, len(found) > 1
 
 
 def _is_spread_page(page) -> bool:
@@ -466,6 +516,23 @@ class FinancialExtractor:
                     m.normalized_name, m.year, m.value, m.source_page,
                 )
                 continue
+            # Étape 75 : garde DURE de magnitude, en MAD —
+            # un nombre collé (deux colonnes fusionnées) ne
+            # doit jamais entrer en base, même à confiance
+            # 0,85. La confiance seule ne rejette rien (le
+            # seuil est 0,4) ; avant cette garde, les monstres
+            # d'IAM/CIH/BMCI étaient stockés puis servis, et
+            # seule l'affichage (Étape 74) les arrêtait.
+            if m.value is not None and not is_plausible_magnitude(
+                    m.value, m.unit):
+                logger.warning(
+                    "Étape 75 : ligne rejetée (magnitude "
+                    "impossible, nombre collé ?) : %s %s = %s %s "
+                    "(p.%s)",
+                    m.normalized_name, m.year, m.value, m.unit,
+                    m.source_page,
+                )
+                continue
             kept.append(m)
         metrics = kept
 
@@ -517,7 +584,19 @@ class FinancialExtractor:
         if _is_annex_page(page_text):
             return []
         header_text = page_text[:300]
-        context_unit, _ = detect_unit(header_text)
+        # Étape 75 : la déclaration explicite d'unité, où
+        # qu'elle soit sur la page, prime sur la lecture des
+        # 300 premiers caractères ; deux échelles déclarées =
+        # pas d'unité de contexte du tout (voir
+        # _page_unit_declaration).
+        declared_unit, unit_ambiguous = _page_unit_declaration(page_text)
+        if declared_unit:
+            context_unit = declared_unit
+        elif unit_ambiguous:
+            context_unit = None
+        else:
+            context_unit, _ = detect_unit(header_text)
+        statement_page = _is_statement_page(page_text)
         # Étape 29 : l'unité de page ne sert qu'à donner l'ÉCHELLE
         # des tableaux d'argent de la page (milliers, millions…).
         # Un « % » lu dans les premiers caractères ne doit jamais
@@ -531,8 +610,9 @@ class FinancialExtractor:
 
         tables = page.extract_tables()
         results = self._metrics_from_tables(
-            tables, page_idx, page_text, context_unit, "table")
-        if not results and _is_statement_page(page_text) \
+            tables, page_idx, page_text, context_unit, "table",
+            statement_page)
+        if not results and statement_page \
                 and not _is_spread_page(page):
             # Étape 45 : la page n'a donné AUCUN indicateur avec
             # la stratégie « lignes » — cas réel : le compte de
@@ -554,7 +634,7 @@ class FinancialExtractor:
             # était la valeur 2022). Les tableaux-texte restent
             # le repli si les lignes ne donnent pas une famille.
             line_results = self._metrics_from_lines(
-                page_text, page_idx, context_unit)
+                page_text, page_idx, context_unit, statement_page)
             if len(line_results) >= 3:
                 results = line_results
             if not results:
@@ -568,7 +648,7 @@ class FinancialExtractor:
                 if text_tables:
                     fallback = self._metrics_from_tables(
                         text_tables, page_idx, page_text, context_unit,
-                        "text_pattern")
+                        "text_pattern", statement_page)
                     # Garde-fou densité : un vrai état donne une
                     # famille de chiffres, pas un nombre isolé.
                     if len(fallback) >= 3:
@@ -576,7 +656,8 @@ class FinancialExtractor:
         return results
 
     def _metrics_from_tables(self, tables, page_idx, page_text,
-                             context_unit, method):
+                             context_unit, method,
+                             statement_page=False):
         """Analyse une liste de tableaux d'une page et renvoie
         les indicateurs qui passent le seuil de confiance."""
         results: list[ExtractedMetric] = []
@@ -628,12 +709,13 @@ class FinancialExtractor:
                     source_text=source_snippet,
                     confidence=conf,
                     extraction_method=method,
+                    from_statement_page=statement_page,
                 ))
 
         return results
 
     def _metrics_from_lines(self, page_text, page_idx,
-                            context_unit):
+                            context_unit, statement_page=False):
         """Étape 50 — lire un état directement dans ses lignes
         de texte : « Libellé [note] valeur N valeur N-1 ».
         Les années viennent de l'en-tête de la page (dates
@@ -702,27 +784,45 @@ class FinancialExtractor:
                     source_text=page_text[:200].replace("\n", " "),
                     confidence=conf,
                     extraction_method="text_pattern",
+                    from_statement_page=statement_page,
                 ))
         return results
 
     def _deduplicate(self, metrics: list[ExtractedMetric]) -> list[ExtractedMetric]:
         """Dédoublonne : pour un même (indicateur, année, état),
-        seule la lecture avec la meilleure note survit."""
+        seule la meilleure lecture survit. Ordre des critères :
+        1. Étape 75 — une vraie valeur bat un ZÉRO FANTÔME
+           (cellule vide lue 0), quelle que soit la confiance :
+           equity = 0 à 1,00 écrasait les vrais capitaux
+           propres à 0,85. Un zéro seul survit (absence de
+           concurrente = on garde ce qui est imprimé).
+        2. la confiance ;
+        3. Étape 75 — à confiance égale, la page d'ÉTAT bat
+           le rapport d'activité : le segment/trimestre lu en
+           premier à 1,00 gardait la place du total du CPC,
+           lui aussi à 1,00 (CA IAM 2023 : 4 794 contre
+           ≈ 36 000) ;
+        4. Étape 50 — à note égale, une lecture dont
+           l'échelle est CONNUE bat une lecture sans unité
+           (cas réel : le vrai CA de Managem en millions
+           contre un montant d'annexe sans unité, tous deux
+           notés 0,85)."""
         best: dict[tuple[str, int, str], ExtractedMetric] = {}
         money = ("MAD", "KMAD", "MMAD", "BMMAD")
+
+        def _wins(m: ExtractedMetric, existing: ExtractedMetric) -> bool:
+            if bool(m.value) != bool(existing.value):
+                return bool(m.value)
+            if m.confidence != existing.confidence:
+                return m.confidence > existing.confidence
+            if m.from_statement_page != existing.from_statement_page:
+                return m.from_statement_page
+            return existing.unit not in money and m.unit in money
+
         for m in metrics:
             key = (m.normalized_name, m.year, m.statement_type)
             existing = best.get(key)
-            if existing is None or m.confidence > existing.confidence:
-                best[key] = m
-            elif (m.confidence == existing.confidence
-                    and existing.unit not in money
-                    and m.unit in money):
-                # Étape 50 : à note égale, une lecture dont
-                # l'échelle est CONNUE bat une lecture sans
-                # unité (cas réel : le vrai CA de Managem en
-                # millions contre un montant d'annexe sans
-                # unité, tous deux notés 0,85).
+            if existing is None or _wins(m, existing):
                 best[key] = m
         return list(best.values())
 

@@ -456,6 +456,29 @@ def normalize_metric_name(raw_label: str) -> str | None:
                             "sales of")):
         return None
 
+    # Étape 75 : un libellé QUALIFIÉ par un sous-périmètre ou
+    # une sous-période n'est pas le total annuel de la
+    # société. Cas réel (batterie du 16 décembre) : le
+    # chiffre d'affaires IAM 2023 servi à 4 794 MMAD (réel
+    # ≈ 36 000) — un segment ou un trimestre pris pour le
+    # total, confiance 1,00. Même famille : « Résultat net
+    # par action » (le BPA, ~10 MAD) tombait sur l'alias
+    # « résultat net » et devenait le résultat net. Et une
+    # CROISSANCE d'indicateur (« Croissance du chiffre
+    # d'affaires », un %) n'est pas l'indicateur. « Variation
+    # de la trésorerie » reste épargnée : seuls « variation
+    # du/des » sont gardés.
+    if any(marker in folded for marker in (
+            "par action", "per share", "par segment",
+            "par activite", "par pole", "par secteur",
+            "par zone", "par region", "par pays",
+            "trimestriel", "semestriel", "quarterly",
+            "half year")):
+        return None
+    if folded.startswith(("croissance ", "evolution ",
+                           "variation du ", "variation des ")):
+        return None
+
     found = _match_label(folded)
     if not found:
         singular = folded

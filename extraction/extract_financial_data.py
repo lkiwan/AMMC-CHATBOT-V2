@@ -29,6 +29,7 @@ from db.models import (
     FinancialMetric, IncomeStatement, Report,
 )
 from db.session import check_connection, get_db
+from extraction.confidence import is_plausible_magnitude
 from extraction.financial_extractor import ExtractionResult, FinancialExtractor
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -48,6 +49,11 @@ def _merge_statement(existing, fields: dict, stmt) -> None:
     """
     columns = existing.__table__.columns
     for name, value in fields.items():
+        # Étape 75 : un zéro fantôme (cellule vide lue 0) ne
+        # remplace jamais une vraie valeur déjà en base —
+        # 0,0 n'est pas None, il passait la garde ci-dessous.
+        if value == 0 and getattr(existing, name, None):
+            continue
         if value is not None and name in columns:
             setattr(existing, name, value)
     if stmt.unit:
@@ -93,8 +99,14 @@ def persist_result(db, report: Report, result: ExtractionResult,
     # Résultat : 62 rapports entiers perdus pour UN chiffre absurde
     # (NumericValueOutOfRange, transaction annulée). Ici, on écarte
     # le chiffre monstre, jamais le rapport.
-    def _safe(v):
-        return None if (v is not None and abs(v) >= 1e15) else v
+    # Étape 75 : la borne est maintenant en MAD, unité comprise
+    # (5 000 milliards, comme l'Étape 74) — la borne brute
+    # 10^15 laissait passer les nombres collés en KMAD/MMAD,
+    # qui étaient stockés puis servis.
+    def _safe(v, unit=None):
+        if v is not None and not is_plausible_magnitude(v, unit):
+            return None
+        return v
 
     # Étape 30 (2026-12-04) : en mode replace, on efface d'abord
     # TOUT ce que l'ancienne extraction de CE rapport avait écrit
@@ -114,10 +126,11 @@ def persist_result(db, report: Report, result: ExtractionResult,
 
     # ── Financial metrics ─────────────────────────────────────────────────────
     for m in result.metrics:
-        if m.value is not None and abs(m.value) >= 1e15:
+        if m.value is not None and not is_plausible_magnitude(
+                m.value, m.unit):
             logger.warning(
-                "Valeur monstre ignorée (rapport %s, %s, %s) : %s",
-                report.id, m.normalized_name, m.year, m.value,
+                "Valeur monstre ignorée (rapport %s, %s, %s) : %s %s",
+                report.id, m.normalized_name, m.year, m.value, m.unit,
             )
             continue
         existing = (
@@ -135,7 +148,14 @@ def persist_result(db, report: Report, result: ExtractionResult,
             # toujours fausse pour un montant (Étape 29) — elle
             # est remplacée quelle que soit sa confiance, même
             # hors mode replace.
-            if m.confidence > existing.confidence or (existing.unit or "") == "%":
+            # Étape 75, même famille : un zéro fantôme stocké
+            # est remplacé par toute vraie valeur, et un zéro
+            # nouveau ne remplace jamais une vraie valeur.
+            if m.value == 0 and existing.value:
+                continue
+            if (m.confidence > existing.confidence
+                    or (existing.unit or "") == "%"
+                    or (not existing.value and m.value)):
                 existing.raw_value         = _trunc(m.raw_value, 200)
                 existing.value             = m.value
                 existing.unit              = _trunc(m.unit, 50)
@@ -178,7 +198,8 @@ def persist_result(db, report: Report, result: ExtractionResult,
             continue
         # Même garde-fou que pour les indicateurs : un champ monstre
         # devient None au lieu de faire échouer tout l'état.
-        f    = {k: (_safe(v) if isinstance(v, (int, float)) else v)
+        f    = {k: (_safe(v, stmt.unit)
+                    if isinstance(v, (int, float)) else v)
                 for k, v in stmt.fields.items()}
 
         if stmt.statement_type == "income_statement":

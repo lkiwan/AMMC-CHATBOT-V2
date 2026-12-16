@@ -72,22 +72,60 @@ def calculate_confidence(
         has_year=year is not None and 1990 <= year <= 2030,
         has_unit=unit is not None,
         from_table=from_table,
-        value_plausible=_is_plausible(value),
+        value_plausible=_is_plausible(value, unit),
         no_footnote_conflict=True,
         consistent_with_context=True,
     )
     return factors.score()
 
 
-def _is_plausible(value: Optional[float]) -> bool:
-    """Contrôle de plausibilité élémentaire : pas de valeur =
-    non ; une valeur au-delà de 1 000 000 de milliards est
-    forcément une erreur de lecture = non ; zéro est accepté
-    (un résultat net peut valoir zéro)."""
+# Étape 75 : la plausibilité se juge en DIRHAMS, unité
+# comprise — même borne que la garde d'affichage de
+# l'Étape 74 (api/direct_answers._MAX_PLAUSIBLE_MAD) : aucun
+# montant d'une société cotée à Casablanca n'approche
+# 5 000 milliards de MAD (le plus gros bilan, Attijariwafa,
+# ≈ 700 milliards). Avant, la borne portait sur la valeur
+# BRUTE (10^15) : le nombre collé d'IAM (8 219 028 622 430
+# milliers de MAD, soit 8,2 × 10^15 MAD) passait dessous et
+# recevait une confiance de 1,00.
+MAX_PLAUSIBLE_MAD = 5e12
+
+_UNIT_MULTIPLIERS = {
+    "MAD": 1.0,
+    "KMAD": 1_000.0,
+    "MMAD": 1_000_000.0,
+    "BMMAD": 1_000_000_000.0,
+}
+
+
+def is_plausible_magnitude(
+    value: Optional[float], unit: Optional[str]
+) -> bool:
+    """La magnitude, convertie en MAD, peut-elle être le
+    montant d'une société cotée ? Unité inconnue : le
+    multiplicateur vaut au moins 1, donc une valeur brute
+    au-delà de la borne est impossible dans toutes les
+    unités. C'est la garde DURE, appliquée à l'extraction et
+    à l'écriture en base — la confiance seule ne suffit pas
+    (perdre le facteur « plausible » ne coûte que 0,15)."""
     if value is None:
         return False
-    # Reject extreme outliers that are likely parsing errors
-    if abs(value) > 1e15:
+    multiplier = _UNIT_MULTIPLIERS.get((unit or "").strip().upper(), 1.0)
+    return abs(value) * multiplier <= MAX_PLAUSIBLE_MAD
+
+
+def _is_plausible(
+    value: Optional[float], unit: Optional[str] = None
+) -> bool:
+    """Contrôle de plausibilité élémentaire : pas de valeur =
+    non ; magnitude impossible en MAD (nombre collé) = non ;
+    zéro exact = non plus — Étape 75 : dans les rapports, une
+    cellule vide ou un tiret lus comme 0 (« zéros fantômes » :
+    equity = 0, net_income = 0 en concurrence avec les vraies
+    lignes) sont bien plus fréquents qu'un montant total
+    exactement nul. Le zéro n'est pas rejeté pour autant : il
+    perd seulement le facteur « plausible » (0,15), ce qui le
+    fait passer derrière toute vraie ligne concurrente."""
+    if value is None or value == 0:
         return False
-    # A value of exactly 0 is allowed (can be zero net income, etc.)
-    return True
+    return is_plausible_magnitude(value, unit)
