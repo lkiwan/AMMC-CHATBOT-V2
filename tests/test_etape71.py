@@ -155,3 +155,21 @@ def test_corpus_years_ignores_stray_row():
     meta["taqa_2026"] = {"year": "2026"}
     meta.update({f"s{i}": {"year": "2024"} for i in range(50)})
     assert chat._corpus_years(meta) == ["2024", "2025"]
+
+
+# ── Étape 72 : ROI + déclencheurs sigles en mot entier ───────
+
+def test_roi_detected():
+    from api.ratios import _detect_ratio
+
+    got = _detect_ratio("ROI IAM 2024")
+    assert got is not None
+    assert got[0].startswith("ROI")
+
+
+def test_roi_not_triggered_by_croissance():
+    from api.ratios import _detect_ratio
+
+    assert _detect_ratio(
+        "Quelle est la croissance du chiffre d'affaires de COSUMAR ?"
+    ) is None

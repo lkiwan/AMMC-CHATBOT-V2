@@ -107,11 +107,15 @@ class TestRatios:
         ) is None
 
     def test_missing_operand_abstains(self, ratio_db):
+        # Pas de gross_profit en base. Étape 72 : absence
+        # honnête déterministe (avant : None → refus du modèle).
         ratio_db()
-        assert ratio_answer(
+        out = ratio_answer(
             "Quelle est la marge brute de COSUMAR en 2021 ?",
             "cosumar", 2021,
-        ) is None  # pas de gross_profit en base
+        )
+        assert out is not None
+        assert "non calculable" in out[0]
 
     def test_unknown_scale_abstains(self, ratio_db, monkeypatch):
         Session = ratio_db()
@@ -121,10 +125,12 @@ class TestRatios:
         row.unit = None  # échelle inconnue (Étape 29b)
         db.commit()
         db.close()
-        assert ratio_answer(
+        out = ratio_answer(
             "Quelle est la marge nette de COSUMAR en 2021 ?",
             "cosumar", 2021,
-        ) is None
+        )
+        assert out is not None
+        assert "non calculable" in out[0]
 
 
 class TestEtape31SuspectYears:
@@ -177,10 +183,15 @@ class TestEtape31SuspectYears:
         assert "2023" in text and "écartée" in text  # le pied de note
 
     def test_single_suspect_year_abstains(self, suspect_db):
-        assert ratio_answer(
+        # Année suspecte : jamais le ratio absurde — l'absence
+        # honnête nomme les années calculables (Étape 72).
+        out = ratio_answer(
             "Quelle est la marge nette de COSUMAR en 2023 ?",
             "cosumar", 2023,
-        ) is None
+        )
+        assert out is not None
+        assert "non calculable" in out[0]
+        assert "2021" in out[0]
         assert ratio_answer(
             "Quelle est la marge nette de COSUMAR en 2021 ?",
             "cosumar", 2021,

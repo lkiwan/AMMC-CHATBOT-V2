@@ -72,6 +72,17 @@ _RATIOS = (
         "pct",
     ),
     (
+        # Étape 72 : « ROI IAM 2024 » (question d'Omar) tombait
+        # dans le refus du modèle — le sigle n'existait pas.
+        # Formule affichée dans le libellé : aucun chiffre servi
+        # sans dire comment il est calculé.
+        ("roi", "retour sur investissement", "return on investment"),
+        "ROI (retour sur investissement — résultat net ÷ total de l'actif)",
+        ("net_income", "net_income_group_share"),
+        ("total_assets",),
+        "pct",
+    ),
+    (
         ("endettement", "levier", "debt to equity", "gearing"),
         "Levier d'endettement (total du passif ÷ capitaux propres)",
         ("total_liabilities",),
@@ -82,11 +93,20 @@ _RATIOS = (
 
 
 def _detect_ratio(question: str):
-    """Le ratio demandé par la question, ou None."""
+    """Le ratio demandé par la question, ou None. Les
+    déclencheurs sigles (3 lettres ou moins : roe, roa, roi)
+    ne comptent que comme MOT ENTIER — « roi » dans
+    « croissance » n'est pas une demande de ROI (Étape 72)."""
+    import re
+
     folded = da._fold(question)
     for triggers, label, nums, dens, fmt in _RATIOS:
-        if any(t in folded for t in triggers):
-            return label, nums, dens, fmt
+        for t in triggers:
+            if len(t) <= 3:
+                if re.search(rf"(?:^| ){re.escape(t)}(?: |$)", folded):
+                    return label, nums, dens, fmt
+            elif t in folded:
+                return label, nums, dens, fmt
     return None
 
 
@@ -154,6 +174,41 @@ def _detail(num, den) -> str:
     return f"{da._fmt(num.value)} ÷ {da._fmt(den.value)} {unit}"
 
 
+def _ratio_absent(label, company, wanted, years):
+    """Étape 72 : le ratio demandé mais non calculable depuis
+    la base structurée — absence honnête et déterministe,
+    jamais le refus du modèle sur des extraits (cas réels :
+    « ROI IAM 2024 », « roe iam 2023 »). Les années
+    calculables sont nommées."""
+    if wanted is not None:
+        head = (
+            f"**{label} — {company.name} ({wanted}) : non "
+            f"calculable depuis la base structurée.**"
+        )
+        body = (
+            f"Un des deux ingrédients du calcul manque dans la "
+            f"base structurée pour {company.name} en {wanted} "
+            f"(ou son unité y est incohérente)."
+        )
+    else:
+        head = (
+            f"**{label} — {company.name} : non calculable "
+            f"depuis la base structurée.**"
+        )
+        body = (
+            f"Les ingrédients du calcul ne figurent pas "
+            f"ensemble dans la base structurée pour "
+            f"{company.name}."
+        )
+    if years:
+        body += (
+            f" Années calculables : "
+            f"{', '.join(str(y) for y in years)}."
+        )
+    body += " Demandez par exemple un indicateur précis de cette société."
+    return f"{head}\n\n{body}", []
+
+
 def ratio_answer(question, company_normalized, year=None):
     """Le point d'entrée, appelé par api/chat.py après le mode
     tableau et avant les réponses directes simples. Rend
@@ -181,20 +236,28 @@ def ratio_answer(question, company_normalized, year=None):
             _dm, den_rows = _operand_rows(db, company, den_candidates)
             common = sorted(set(num_rows) & set(den_rows))
             if not common:
-                return None
+                return _ratio_absent(label, company, wanted, [])
             # Étape 31 : les années dont un ingrédient porte une
             # unité incohérente avec les autres années sont
             # écartées — jamais un ratio absurde affiché.
             suspects = _suspect_years(num_rows) | _suspect_years(den_rows)
 
             if wanted is not None:
-                if wanted in suspects:
-                    return None
-                got = _ratio_value(
-                    db, company, num_candidates, den_candidates, wanted
-                )
+                got = None
+                if wanted not in suspects:
+                    got = _ratio_value(
+                        db, company, num_candidates, den_candidates, wanted
+                    )
                 if got is None:
-                    return None
+                    computable = [
+                        y for y in common
+                        if y not in suspects
+                        and _ratio_value(
+                            db, company, num_candidates,
+                            den_candidates, y,
+                        )
+                    ]
+                    return _ratio_absent(label, company, wanted, computable)
                 value, num, den = got
                 sources = [da._source_for(db, company, num)]
                 den_source = da._source_for(db, company, den)
@@ -240,7 +303,7 @@ def ratio_answer(question, company_normalized, year=None):
                         sources.append(s)
                 used += 1
             if not used:
-                return None
+                return _ratio_absent(label, company, None, [])
             if skipped:
                 years_txt = ", ".join(str(y) for y in skipped)
                 lines += [
