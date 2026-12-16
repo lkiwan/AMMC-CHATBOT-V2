@@ -7,13 +7,18 @@ import React, { useMemo, useState } from "react";
 import { LOGO_URLS, TICKERS, isListed } from "../data/logos";
 
 function initials(name) {
+  // Étape 73 : lettres seulement — « (DLM) … » donnait « D( ».
   return name
     .split(/[\s\-_]+/)
+    .map((w) => w.replace(/[^A-Za-zÀ-ÿ]/g, ""))
     .filter(Boolean)
     .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase() ?? "")
+    .map((w) => w[0].toUpperCase())
     .join("");
 }
+
+const foldSearch = (t) =>
+  (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
 // Casabourse logo when we have a verified one, otherwise the initials avatar.
 // Falls back to initials if the remote image fails to load.
@@ -114,10 +119,10 @@ export default function Sidebar({ companies, active, onSelect, onYearSelect, act
   }, [companies, listing, matchesListing]);
 
   const filtered = useMemo(() => {
-    const q = search.toLowerCase().trim();
+    const q = foldSearch(search.trim());
     return companies.filter((c) => {
       const matchSector = activeSector === "Tous" || (c.sector || "Autre") === activeSector;
-      const matchSearch = !q || c.company.toLowerCase().includes(q);
+      const matchSearch = !q || foldSearch(c.company).includes(q);
       return matchesListing(c.company_normalized) && matchSector && matchSearch;
     });
   }, [companies, search, activeSector, matchesListing]);
@@ -260,7 +265,7 @@ export default function Sidebar({ companies, active, onSelect, onYearSelect, act
                 <button
                   key={s}
                   className={`sector-chip ${isActive ? "active" : ""}`}
-                  onClick={() => setActiveSector(s)}
+                  onClick={() => setActiveSector(activeSector === s ? "Tous" : s)}
                   style={color ? { "--chip-color": color } : undefined}
                 >
                   <span className="sector-chip-dot" style={{ background: color }} />

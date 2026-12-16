@@ -9,7 +9,7 @@
 // fait foi, pas le navigateur.
 
 import React, { useEffect, useRef, useState } from "react";
-import { deleteHistory, deleteHistoryItem, fetchHistory, fetchMe, fetchSuggestions, sendChatStream, trackEvent } from "../api.js";
+import { deleteHistory, deleteHistoryItem, fetchHealth, fetchHistory, fetchMe, fetchSuggestions, pdfUrl, sendChatStream, trackEvent } from "../api.js";
 import Markdown from "./Markdown.jsx";
 import LogoMark from "./Logo.jsx";
 
@@ -216,8 +216,20 @@ function loadHistory() {
   }
 }
 
-export default function ChatPanel({ company, companyName, year, sector, onOpenSource, isDemo, userToken = "", pdfOpen, onTogglePdf, isMobile = false, onPdfPeek, onPairSync }) {
+export default function ChatPanel({ company, companyName, year, sector, onOpenSource, isDemo, userToken = "", pdfOpen, onTogglePdf, isMobile = false, onPdfPeek, onPairSync, companiesCount = 0, companyYears = [] }) {
   const [messages, setMessages] = useState([]);
+  // Étape 73 : le badge « En ligne » reflète /api/health —
+  // avant, il était codé en dur et mentait serveur éteint.
+  const [online, setOnline] = useState(true);
+  useEffect(() => {
+    let cancelled = false;
+    const check = () => fetchHealth()
+      .then((h) => { if (!cancelled) setOnline(Boolean(h?.ok)); })
+      .catch(() => { if (!cancelled) setOnline(false); });
+    check();
+    const t = setInterval(check, 60000);
+    return () => { cancelled = true; clearInterval(t); };
+  }, []);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -270,7 +282,8 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
   useEffect(() => { qaHistoryRef.current = qaHistory; }, [qaHistory]);
 
   const isBank = sector?.toLowerCase().includes("banque") || sector?.toLowerCase().includes("assur");
-  const suggestions = buildExamples(companyName || "COSUMAR", year || 2021, isBank);
+  const latestYear = companyYears.length ? Math.max(...companyYears.map(Number)) : null;
+  const suggestions = buildExamples(companyName || "COSUMAR", year || latestYear || 2021, isBank);
   // L'exemple du placeholder : la touche Tab le dépose dans la case.
   const exampleQuestion = `Quel est le résultat net de ${companyName || "COSUMAR"} en ${year || 2021} ?`;
   // Étape Mobile : la case se dimensionne aussi au repos.
@@ -524,20 +537,20 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
       .filter((m) => m.role !== "system")
       .map(({ role, content }) => ({ role, content }));
 
-    // Demo guard — block if limit reached
-    if (isDemo) {
-      const used = getDemoMsgsUsed();
-      if (used >= DEMO_MSG_LIMIT) return;
-      const next = used + 1;
-      localStorage.setItem(DEMO_MSG_KEY, String(next));
-      setDemoMsgsUsed(next);
-      trackEvent("demo_message");
-      if (next >= DEMO_MSG_LIMIT) trackEvent("demo_exhausted");
-    }
+    // Demo guard — block if limit reached. Étape 73 : le
+    // compteur n'avance qu'après une réponse réussie (dans
+    // onDone) — avant, un échec réseau consommait un message
+    // de démo sans réponse.
+    if (isDemo && getDemoMsgsUsed() >= DEMO_MSG_LIMIT) return;
 
-    // Account guard — the server also blocks, this keeps the UI instant
-    if (isUser && (!userQuota || userQuota.quota_left <= 0)) {
+    // Account guard — the server also blocks, this keeps the UI instant.
+    // Étape 73 : un quota INCONNU (fetchMe en échec ou pas encore
+    // chargé) ne bloque pas — le serveur décidera (402 géré plus
+    // bas). Avant, il affichait « Quota atteint » à tort et la
+    // question tapée était perdue.
+    if (isUser && userQuota && userQuota.quota_left <= 0) {
       setError("Quota quotidien atteint (5 messages). Revenez demain.");
+      setInput(question);
       return;
     }
 
@@ -697,11 +710,25 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                 fetchHistory(200)
                   .then((res) => setQaHistory(res.messages || []))
                   .catch(() => {});
+                // Étape 73 : le quota affiché vient du serveur,
+                // pas d'un décrément local qui peut dériver.
+                fetchMe()
+                  .then((me) => setUserQuota(me))
+                  .catch(() => {});
               }, 800);
             }
             }
             if (isUser) {
               setUserQuota((q) => (q ? { ...q, quota_left: Math.max(0, q.quota_left - 1) } : q));
+            }
+            if (isDemo) {
+              // Étape 73 : le compteur démo avance seulement
+              // quand une réponse est arrivée.
+              const next = getDemoMsgsUsed() + 1;
+              localStorage.setItem(DEMO_MSG_KEY, String(next));
+              setDemoMsgsUsed(next);
+              trackEvent("demo_message");
+              if (next >= DEMO_MSG_LIMIT) trackEvent("demo_exhausted");
             }
           },
         }
@@ -763,8 +790,8 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
             PDF
           </button>
           <span className="chat-online">
-            <span className="online-dot" />
-            En ligne
+            <span className="online-dot" style={online ? undefined : { background: "#c0392b" }} />
+            {online ? "En ligne" : "Hors ligne"}
           </span>
           <button className="btn-new-session" onClick={newSession}>
             <svg viewBox="0 0 16 16" fill="none" width="12" height="12">
@@ -788,7 +815,9 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
             <p className="chat-welcome-sub">
               {companyName
                 ? `Posez une question sur les rapports de ${companyName}${year ? ` (${year})` : ""}.`
-                : "Posez une question sur l'ensemble des 102 entreprises indexées."}
+                : companiesCount
+                  ? `Posez une question sur l'ensemble des ${companiesCount} entreprises indexées.`
+                  : "Posez une question sur l'ensemble des entreprises indexées."}
             </p>
             <p className="suggestions-hint">
               Format efficace : une société + un indicateur + une année. Cliquez un exemple pour le déposer dans la case — modifiez-le ou envoyez-le tel quel :
@@ -851,7 +880,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
                         </button>
                         <a
                           className="source-ext"
-                          href={`${s.url}#page=${s.page ?? 1}`}
+                          href={pdfUrl(s.url, s.page ?? 1)}
                           target="_blank"
                           rel="noreferrer"
                           title="Ouvrir dans un nouvel onglet"

@@ -489,6 +489,8 @@ function PrivateApp() {
             isMobile={isMobile}
             onPdfPeek={requestPdfPeek}
             onPairSync={handlePairSync}
+            companiesCount={companies.length}
+            companyYears={selectedCompany?.years || []}
           />
 
           {/* Sur mobile, la visionneuse reste montée (hors
