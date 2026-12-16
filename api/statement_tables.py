@@ -136,13 +136,30 @@ def detect_statement_kind(question: str) -> dict | None:
     de tableau. Exemple : « Donne-moi le tableau de flux de
     trésorerie de COSUMAR en 2021 » -> la fiche « flux »."""
     folded = _fold(question)
-    if not any(marker in folded for marker in _REQUEST_MARKERS):
+    # Étape 71 : la forme télégraphique « bilan iam 2025 »
+    # (indicateur + société + année, règle d'Omar) EST la
+    # demande — pas besoin d'un marqueur (« donne », « tableau »…).
+    # Avant, elle tombait dans la recherche et le modèle
+    # fabriquait un tableau (vu en direct : un « bilan » en
+    # millions d'euros pour Maroc Telecom). Une question
+    # LONGUE qui mentionne un état en passant garde, elle,
+    # l'exigence du marqueur.
+    tokens = folded.split()
+    terse = len(tokens) <= 3 or (
+        len(tokens) <= 6
+        and any(re.fullmatch(r"(?:19|20)\d{2}", t) for t in tokens)
+    )
+    if not terse and not any(marker in folded for marker in _REQUEST_MARKERS):
         return None
     for spec in _STATEMENTS:
         if any(kw in folded for kw in spec["keywords"]):
             return spec
     if re.search(r"\bcpc\b", folded):
         return _STATEMENTS[1]
+    # Étape 71 : « flux iam 2025 » — le mot seul, en forme
+    # télégraphique, désigne le tableau de flux.
+    if terse and re.search(r"\bflux\b", folded):
+        return _STATEMENTS[0]
     return None
 
 

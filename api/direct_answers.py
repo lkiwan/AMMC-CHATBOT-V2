@@ -566,7 +566,7 @@ def metric_answer(
     named = _companies_in_question(question)
     if len(named) >= 2:
         return None  # comparaison : voir comparison_answer
-    from extraction.vocabulary import normalize_metric_name
+    from extraction.vocabulary import normalize_metric_name_fuzzy as normalize_metric_name
 
     metric = normalize_metric_name(question)
     if metric is None:
@@ -643,7 +643,7 @@ def comparison_answer(
     named = _companies_in_question(question)
     if len(named) != 2:
         return None
-    from extraction.vocabulary import normalize_metric_name
+    from extraction.vocabulary import normalize_metric_name_fuzzy as normalize_metric_name
 
     metric = normalize_metric_name(question)
     wanted = _wanted_year(year)

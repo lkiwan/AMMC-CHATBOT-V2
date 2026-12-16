@@ -72,7 +72,7 @@ def presentation_answer(
         return None
     # Un indicateur précis nommé = une question de chiffre,
     # pas une présentation.
-    from extraction.vocabulary import normalize_metric_name
+    from extraction.vocabulary import normalize_metric_name_fuzzy as normalize_metric_name
 
     if normalize_metric_name(question) is not None:
         return None

@@ -30,7 +30,7 @@ import unicodedata
 import api.direct_answers as da
 from db.models import Company
 from db.session import SessionLocal
-from extraction.vocabulary import normalize_metric_name
+from extraction.vocabulary import normalize_metric_name_fuzzy as normalize_metric_name
 
 # Les questions d'ÉVALUATION : sans un de ces marqueurs, la
 # couche ne se déclenche pas (une question de chiffre reste

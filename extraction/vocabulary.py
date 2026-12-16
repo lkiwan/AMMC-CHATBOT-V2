@@ -63,6 +63,11 @@ METRIC_ALIASES: dict[str, list[str]] = {
     # d'abord : un alias trop large empoisonne en silence.
     "revenue": [
         "chiffre d'affaires", "chiffre d affaires", "ca net", "ca consolide",
+        # Étape 71 : le sigle nu des questions télégraphiques
+        # (« ca managem 2024 »). Alias de 2 lettres : il ne
+        # compte que comme MOT ENTIER (voir _match_label), donc
+        # il ne peut pas voler un libellé qui contient « ca ».
+        "ca",
         "revenus", "recettes", "produit net", "total produits",
         "turnover", "revenue", "net revenue", "total revenue",
         "produits d exploitation", "produits operationnels",
@@ -108,6 +113,10 @@ METRIC_ALIASES: dict[str, list[str]] = {
     ],
     "net_income": [
         "resultat net", "benefice net", "profit net",
+        # Étape 71 : le sigle nu des questions télégraphiques
+        # (« rn cosumar 2024 ») — mot entier seulement, comme
+        # « rnpg » (part du groupe) juste en dessous.
+        "rn",
         "net income", "net profit", "profit for the year",
         "resultat net de l exercice", "resultat de l exercice",
         "resultat net consolide", "resultat net de la periode",
@@ -464,6 +473,60 @@ def normalize_metric_name(raw_label: str) -> str | None:
     if found == "cash" and "flux" in folded:
         return None
     return found
+
+
+def normalize_metric_name_fuzzy(question: str) -> str | None:
+    """Étape 71 — la reconnaissance d'indicateur TOLÉRANTE aux
+    fautes, pour les QUESTIONS uniquement (jamais pour les
+    libellés extraits des rapports : un alias approximatif ne
+    doit pas empoisonner la base).
+
+    Cas réel (batterie du 6 décembre, revérifié en direct le
+    16) : « rezultat net cosumar 2024 » recevait « le rapport
+    ne mentionne pas le montant » alors que le résultat net
+    2024 (850,3) est dans la base — une lettre de travers et
+    la couche directe ratait l'indicateur, la question partait
+    dans la recherche et le modèle refusait à tort.
+
+    Règle : d'abord la reconnaissance exacte ; sinon chaque
+    alias d'au moins 6 caractères est comparé aux fenêtres de
+    mots de la question (même nombre de mots) ; le meilleur
+    score gagne s'il atteint 0,82 ET devance le deuxième
+    indicateur différent de 0,05 — sinon on ne devine pas."""
+    exact = normalize_metric_name(question)
+    if exact:
+        return exact
+    folded = _fold(question)
+    if not folded:
+        return None
+    import difflib
+
+    words = folded.split()
+    scored: list[tuple[float, str]] = []
+    for alias, norm_name in _ALIAS_LOOKUP.items():
+        if len(alias) < 6:
+            continue
+        n = alias.count(" ") + 1
+        if n > len(words):
+            continue
+        best = 0.0
+        for i in range(len(words) - n + 1):
+            window = " ".join(words[i:i + n])
+            ratio = difflib.SequenceMatcher(None, alias, window).ratio()
+            if ratio > best:
+                best = ratio
+        if best >= 0.82:
+            scored.append((best, norm_name))
+    if not scored:
+        return None
+    scored.sort(reverse=True)
+    if (
+        len(scored) > 1
+        and scored[0][1] != scored[1][1]
+        and scored[0][0] - scored[1][0] < 0.05
+    ):
+        return None
+    return scored[0][1]
 
 
 def classify_metric(normalized_name: str) -> tuple[str, str]:

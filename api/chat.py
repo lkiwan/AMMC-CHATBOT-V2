@@ -82,7 +82,7 @@ def _is_followup(question: str, history) -> bool:
         return True
     if _resolve_company(question, None) is not None:
         return True
-    from extraction.vocabulary import normalize_metric_name
+    from extraction.vocabulary import normalize_metric_name_fuzzy as normalize_metric_name
 
     return normalize_metric_name(question) is not None
 
@@ -94,11 +94,11 @@ def _conversation_reply(question: str, history=None) -> str | None:
     année) vient des métadonnées réelles du corpus."""
     meta = _get_scraper_meta()
     companies = {m.get("company_normalized") for m in meta.values()}
-    years = [str(m.get("year")) for m in meta.values() if m.get("year")]
+    years = _corpus_years(meta)
     return conversation_answer(
         question,
         companies_count=len([c for c in companies if c]),
-        max_year=max(years) if years else "2025",
+        max_year=years[-1] if years else "2025",
         followup=_is_followup(question, history),
     )
 
@@ -329,7 +329,7 @@ def _history_context(history):
     Renvoie (société, année, indicateur normalisé ou None)."""
     if not history:
         return None, None, None
-    from extraction.vocabulary import normalize_metric_name
+    from extraction.vocabulary import normalize_metric_name_fuzzy as normalize_metric_name
 
     comp = yr = metric = None
     for item in reversed(history):
@@ -444,7 +444,7 @@ def resolve_context(question, company, year, history):
     en 2024 ? »). Le client s'en sert pour afficher le vrai
     couple en haut et ranger l'échange dans la conversation du
     couple — le serveur décide, le client affiche."""
-    from extraction.vocabulary import normalize_metric_name
+    from extraction.vocabulary import normalize_metric_name_fuzzy as normalize_metric_name
 
     eff_company, eff_year, eff_metric = _effective_context(
         question, company, year, history
@@ -802,6 +802,170 @@ def _resolve_sector(question: str, sector: str | None) -> str | None:
     return None
 
 
+def _corpus_years(meta) -> list[str]:
+    """Étape 71 : les années du corpus qui comptent — celles
+    avec au moins 5 rapports. Une ligne égarée (le « Taqa
+    2026 » suspect, un seul rapport) ne doit pas déplacer la
+    frontière du corpus : avant, le refus d'année future
+    annonçait « les rapports disponibles s'arrêtent à 2026 »
+    alors que le corpus réel s'arrête à 2025 (revérifié en
+    direct le 16 décembre)."""
+    from collections import Counter
+
+    counts = Counter(
+        str(m.get("year")) for m in meta.values() if m.get("year")
+    )
+    solid = sorted(y for y, n in counts.items() if n >= 5)
+    return solid or sorted(counts)
+
+
+# Mots capitalisés qui ne sont pas des sociétés : débuts de
+# phrase, noms communs du domaine, sigles d'indicateurs, mois.
+_UNKNOWN_STOP = {
+    "quel", "quelle", "quels", "quelles", "qui", "donne", "donner",
+    "comment", "pourquoi", "quand", "combien", "explique", "resume",
+    "decris", "analyse", "affiche", "calcule", "estime", "cite",
+    "nomme", "dis", "montre", "presente", "compare", "comparer",
+    "parle", "liste",
+    "merci", "bonjour", "societe", "groupe", "banque", "capital",
+    "holding", "maroc", "bourse", "casablanca", "rapport", "annuel",
+    "exercice", "etat", "bilan", "cpc", "flux", "bfr", "rn", "ca",
+    "pnb", "ebe", "rex", "resultat", "chiffre", "affaires", "total",
+    "actif", "passif", "mad", "dirhams", "millions", "milliards",
+    "janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet",
+    "aout", "septembre", "octobre", "novembre", "decembre",
+}
+
+
+def _named_unknown_company(question: str) -> str | None:
+    """Étape 71 : le nom propre inconnu nommé dans la question,
+    ou None. Un mot capitalisé (ou en capitales) qui n'est ni
+    une société du corpus, ni un mot d'indicateur, ni un mot
+    courant — « GOOGLE », « Apple », « Tesla ». Sans ce
+    contrôle, « résultat net de GOOGLE en 2024 » partait dans
+    la recherche libre : 21 secondes, puis un refus citant
+    OCP, BALIMA et IMMORENTE (revérifié en direct)."""
+    global _COMPANY_INDEX
+    if _COMPANY_INDEX is None:
+        _COMPANY_INDEX = _build_company_index()
+    from extraction.vocabulary import normalize_metric_name
+
+    for raw in re.findall(r"[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9&.-]*", question):
+        if len(raw) < 3 or not raw[0].isupper():
+            continue
+        folded = _fold(raw).strip(" .-")
+        if not folded or folded in _UNKNOWN_STOP:
+            continue
+        if folded.split("-")[0] in _UNKNOWN_STOP:
+            continue
+        if folded in _COMPANY_INDEX:
+            continue
+        if normalize_metric_name(raw):
+            continue
+        return raw.strip(" .-")
+    return None
+
+
+def _unknown_company_answer(question: str):
+    """Étape 71 : la société nommée n'est pas dans le corpus —
+    réponse immédiate et honnête, sans recherche ni modèle.
+    Ne se déclenche que si aucune société connue n'est écrite
+    dans la question (une comparaison avec une société connue
+    suit son chemin normal) et si la question porte un
+    indicateur ou la forme télégraphique."""
+    if _resolve_company(question, None) is not None:
+        return None
+    unknown = _named_unknown_company(question)
+    if unknown is None:
+        return None
+    from extraction.vocabulary import (
+        normalize_metric_name_fuzzy as normalize_metric_name,
+    )
+
+    terse = len(question.split()) <= 6 and _resolve_year(question, None) is not None
+    if normalize_metric_name(question) is None and not terse:
+        return None
+    meta = _get_scraper_meta()
+    companies = {
+        m.get("company_normalized")
+        for m in meta.values() if m.get("company_normalized")
+    }
+    text = (
+        f"**{unknown}** ne fait pas partie des {len(companies)} "
+        f"sociétés cotées à la Bourse de Casablanca couvertes par "
+        f"AnnualEdge : je ne peux donc pas donner ses chiffres. "
+        f"Posez-moi une question sur une société cotée — par "
+        f"exemple : « Quel est le résultat net de COSUMAR en "
+        f"2024 ? »"
+    )
+    return text, []
+
+
+# Les adjectifs de secteur que les utilisateurs tapent, vers le
+# nom du secteur dans le registre (le registre dit « Banques »,
+# la question dit « bancaire »).
+_SECTOR_ADJECTIVES = {
+    "bancaire": "Banques",
+    "bancaires": "Banques",
+    "minier": "Mines",
+    "miniere": "Mines",
+    "miniers": "Mines",
+    "agroalimentaire": "Agro alimentaire",
+    "telecom": "Télécommunications et nouvelles technologies",
+    "telecoms": "Télécommunications et nouvelles technologies",
+    "immobilier": "Sociétés immobilières et hôtelières",
+    "immobiliere": "Sociétés immobilières et hôtelières",
+    "hotelier": "Sociétés immobilières et hôtelières",
+    "metallurgie": "Industrie métallurgique",
+    "metallurgique": "Industrie métallurgique",
+    "assurance": "Assurances et Courtage",
+}
+
+
+def _sector_listing_answer(question: str):
+    """Étape 71 : « Quelles sont les entreprises du secteur
+    bancaire ? » — la liste vient du registre des rapports
+    indexés, pas d'extraits au hasard (avant : le modèle
+    citait trois rapports et composait la liste). Ne se
+    déclenche que sur une vraie demande de liste ; une
+    question thématique (« parle-moi des banques ») garde son
+    chemin de recherche filtrée."""
+    folded = _fold(question)
+    if not any(w in folded for w in (
+        "quelles", "liste", "entreprises du", "societes du",
+        "entreprises dans", "societes dans", "qui sont les",
+    )):
+        return None
+    meta = _get_scraper_meta()
+    sectors = {m.get("sector") for m in meta.values() if m.get("sector")}
+    sector = None
+    for token in folded.split():
+        token = token.split("'")[-1].strip("?.,")
+        if token in _SECTOR_ADJECTIVES and _SECTOR_ADJECTIVES[token] in sectors:
+            sector = _SECTOR_ADJECTIVES[token]
+            break
+    if sector is None:
+        sector = _resolve_sector(question, None)
+    if sector is None or sector not in sectors:
+        return None
+    companies: dict[str, set[str]] = {}
+    for m in meta.values():
+        if m.get("sector") == sector and m.get("company"):
+            companies.setdefault(m["company"], set()).add(str(m.get("year")))
+    if not companies:
+        return None
+    lines = [f"### Sociétés du secteur {sector} ({len(companies)})", ""]
+    for name in sorted(companies):
+        years = sorted(y for y in companies[name] if y and y != "None")
+        span = (
+            f"{years[0]}–{years[-1]}" if len(years) > 1
+            else (years[0] if years else "")
+        )
+        lines.append(f"- **{name}**" + (f" — rapports {span}" if span else ""))
+    lines += ["", "Liste issue du registre des rapports indexés (AMMC)."]
+    return "\n".join(lines), []
+
+
 def _verified_hits(collection, question, rapport, company, year, sector):
     """Étape 27 — vérification avant refus (demande d'Omar, 4
     décembre 2026) : avant de répondre « pas trouvé », on
@@ -853,7 +1017,7 @@ def _no_hit_guidance(company: str | None) -> str:
         m.get("company_normalized")
         for m in meta.values() if m.get("company_normalized")
     }
-    years = sorted({str(m.get("year")) for m in meta.values() if m.get("year")})
+    years = _corpus_years(meta)
     span = (
         f"{years[0]} à {years[-1]}" if len(years) > 1
         else (years[0] if years else "")
@@ -884,6 +1048,13 @@ def answer_stream(
     # Mode tableau d'abord : un état complet demandé nommément est
     # servi depuis PostgreSQL, sans le modèle (voir le point 5).
     eff_company, eff_year, eff_metric = _effective_context(question, company, year, history)
+    # Étape 71 : la liste d'un secteur et la société inconnue
+    # nommée sont répondues depuis le registre, immédiatement —
+    # jamais par la recherche libre et le modèle.
+    registry = _sector_listing_answer(question) or _unknown_company_answer(question)
+    if registry is not None:
+        yield registry
+        return
     table = statement_answer(question, eff_company, eff_year)
     if table is not None:
         yield table
@@ -968,6 +1139,13 @@ def answer_stream_tokens(
     # Mode tableau d'abord, comme dans answer_stream : le tableau
     # part en un seul morceau, puis les sources ferment le flux.
     eff_company, eff_year, eff_metric = _effective_context(question, company, year, history)
+    # Étape 71 : même porte registre que la version simple.
+    registry = _sector_listing_answer(question) or _unknown_company_answer(question)
+    if registry is not None:
+        text, sources = registry
+        yield (text, None)
+        yield ("", sources)
+        return
     table = statement_answer(question, eff_company, eff_year)
     if table is not None:
         text, sources = table

@@ -402,6 +402,40 @@ def _bfr_detail(parts) -> str:
     )
 
 
+def _bfr_absent(company, wanted, years):
+    """Étape 71 : le BFR demandé mais non calculable depuis la
+    base structurée — réponse honnête et déterministe, jamais
+    le refus du modèle sur des extraits au hasard (cas réel,
+    revérifié en direct : « bfr cih 2022 », une banque,
+    recevait un refus citant quatre pages du rapport)."""
+    if wanted is not None:
+        head = (
+            f"**BFR (besoin en fonds de roulement) — "
+            f"{company.name} ({wanted}) : non calculable "
+            f"depuis la base structurée.**"
+        )
+    else:
+        head = (
+            f"**BFR (besoin en fonds de roulement) — "
+            f"{company.name} : non calculable depuis la base "
+            f"structurée.**"
+        )
+    body = (
+        "Le calcul demande l'actif circulant hors trésorerie et "
+        "le passif circulant de la même année ; ces composantes "
+        "ne figurent pas dans la base structurée pour cette "
+        "société"
+        + (f" en {wanted}." if wanted is not None else ".")
+    )
+    if years:
+        body += (
+            f" Années calculables pour {company.name} : "
+            f"{', '.join(str(y) for y in years)}."
+        )
+    body += " Demandez par exemple son bilan ou son chiffre d'affaires."
+    return f"{head}\n\n{body}", []
+
+
 def bfr_answer(question, company_normalized, year=None):
     """Même contrat que ratio_answer : (texte, sources) ou None."""
     if not company_normalized or not _detect_bfr(question):
@@ -424,12 +458,15 @@ def bfr_answer(question, company_normalized, year=None):
             ]
             common = sorted(set.intersection(*row_sets)) if row_sets else []
             if not common:
-                return None
+                return _bfr_absent(company, wanted, [])
 
             if wanted is not None:
                 got = _bfr_value(db, company, wanted)
                 if got is None:
-                    return None
+                    computable = [
+                        y for y in common if _bfr_value(db, company, y)
+                    ]
+                    return _bfr_absent(company, wanted, computable)
                 value, parts = got
                 unit_label, divisor = da._display_unit([value])
                 sources = []
@@ -473,7 +510,7 @@ def bfr_answer(question, company_normalized, year=None):
                         sources.append(s)
                 used += 1
             if not used:
-                return None
+                return _bfr_absent(company, None, [])
             lines += [
                 "",
                 "BFR calculé par le programme : (actif circulant "

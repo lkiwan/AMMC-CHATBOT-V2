@@ -73,8 +73,17 @@ def test_bfr_long_form_detected(bfr_db):
 
 
 def test_bfr_missing_component_abstains(bfr_db):
-    assert bfr_answer(
-        "Quel est le BFR de COSUMAR en 2019 ?", "cosumar", 2019) is None
+    # Étape 71 : composante absente pour l'année demandée →
+    # absence honnête et déterministe (avant : None, et la
+    # question tombait dans le refus du modèle). Les années
+    # calculables sont nommées.
+    got = bfr_answer("Quel est le BFR de COSUMAR en 2019 ?", "cosumar", 2019)
+    assert got is not None
+    text, sources = got
+    assert "non calculable" in text
+    assert "2021" in text
+    assert sources == []
+    # Une question qui ne parle pas du BFR ne déclenche rien.
     assert bfr_answer(
         "Quel est le résultat net de COSUMAR en 2021 ?",
         "cosumar", 2021) is None
