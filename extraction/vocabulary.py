@@ -504,6 +504,26 @@ def normalize_metric_name(raw_label: str) -> str | None:
     if folded.lstrip(". ").startswith("moins"):
         return None
 
+    # Étape 77 : une ligne du tableau de FLUX n'est pas le
+    # poste de bilan. Cas réels IAM (état des flux consolidé,
+    # confiance 1,00) : « Opérations sur les capitaux
+    # propres » devenait les capitaux propres (-4 521),
+    # « Opérations sur les emprunts » la dette, « Effet de
+    # change & Autres éléments non cash » la trésorerie,
+    # « Marge brute d'autofinancement » (la CAF) la marge
+    # brute.
+    if folded.startswith(("operations sur", "effet de change",
+                           "marge brute d autofinancement",
+                           "marge brute dautofinancement")):
+        return None
+    # Étape 77 : un solde d'OUVERTURE n'est pas le solde de
+    # clôture (« Trésorerie début de période » servait la
+    # trésorerie IAM 2024 à la place de la fin d'exercice).
+    if any(marker in folded for marker in (
+            "debut de periode", "debut d exercice",
+            "debut de l exercice", "a l ouverture")):
+        return None
+
     found = _match_label(folded)
     if not found:
         singular = folded

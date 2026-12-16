@@ -78,6 +78,11 @@ class ExtractedMetric:
     # trimestre) lu plus tôt dans le rapport. Non persisté :
     # le choix se fait avant l'écriture en base.
     from_statement_page: bool = False
+    # Étape 77 : la métrique vient-elle de la section
+    # « comptes consolidés » du rapport ? Au dédoublonnage,
+    # le consolidé bat le social (CA IAM 2024 : 36 699
+    # consolidé contre 18 391 social, tous deux propres).
+    consolidated: bool = False
 
 
 @dataclass
@@ -136,6 +141,14 @@ _STATEMENT_PAGE_MARKERS = (
     "etats de synthese",
     "etat de la situation financiere",
     "situation financiere",
+    # Étape 77 : les titres IFRS (Maroc Telecom) — sans eux,
+    # les états consolidés n'étaient pas des « pages d'état »
+    # et le compte social gagnait l'arbitrage à confiance
+    # égale (CA social 18 391 servi au lieu de 36 699).
+    "etat de resultat",
+    "etat des flux",
+    "etat de la situation",
+    "resultat global",
 )
 
 
@@ -413,8 +426,13 @@ def _line_header_years(lines):
         if len(years) < 2:
             years = [int(y) for y in _LINE_YEAR_RE.findall(line or "")]
         years = [y for y in years if 1980 <= y <= 2030]
-        if len(years) >= 2:
-            return years[:2], idx
+        # Étape 77 : jusqu'à trois années — les états IFRS
+        # impriment N-2, N-1, N côte à côte (Maroc Telecom) ;
+        # plafonné à deux, chaque ligne (note + 3 valeurs)
+        # était rejetée et la lecture en lignes rendait zéro.
+        deduped = list(dict.fromkeys(years))
+        if len(deduped) >= 2:
+            return deduped[:3], idx
         if len(years) == 1:
             return [years[0], years[0] - 1], idx
     return None, -1
@@ -430,6 +448,7 @@ class FinancialExtractor:
         confidence_threshold: float = 0.3,
         debug: bool = False,
     ) -> None:
+        self._scope_consolidated = False
         self.confidence_threshold = confidence_threshold
         self.debug = debug
 
@@ -474,11 +493,20 @@ class FinancialExtractor:
                 page_count = len(pdf.pages)
                 logger.info("Extracting %s (%d pages)", pdf_path.name, page_count)
 
+                # Étape 77 : périmètre courant du rapport — les
+                # sections « comptes consolidés » puis « comptes
+                # sociaux » se suivent ; la page d'état elle-même
+                # ne dit pas toujours son périmètre (état de
+                # résultat IAM p.25), la section le dit.
+                self._scope_consolidated = False
                 for page_idx, page in enumerate(pdf.pages, start=1):
                     try:
                         for view in _page_views(page):
                             page_metrics = self._process_page(
                                 view, page_idx)
+                            for m in page_metrics:
+                                m.consolidated = \
+                                    self._scope_consolidated
                             metrics.extend(page_metrics)
                     except Exception as exc:
                         msg = f"Page {page_idx}: {type(exc).__name__}: {exc}"
@@ -577,6 +605,13 @@ class FinancialExtractor:
 
         # Detect page-level unit from header text (first 200 chars)
         page_text = page.extract_text() or ""
+        # Étape 77 : bascule de section consolidé/social,
+        # lue dans l'en-tête de page.
+        head = _fold(page_text[:600])
+        if "comptes consolides" in head:
+            self._scope_consolidated = True
+        elif "comptes sociaux" in head:
+            self._scope_consolidated = False
         # Étape 54 : une page d'annexe (ventilation, transition,
         # périmètre partiel) est ignorée ENTIÈREMENT — voir
         # _is_annex_page. Avant cette étape, l'exclusion ne
@@ -612,6 +647,22 @@ class FinancialExtractor:
         results = self._metrics_from_tables(
             tables, page_idx, page_text, context_unit, "table",
             statement_page)
+        if results and statement_page and not _is_spread_page(page):
+            # Étape 77 : tableau INCOMPLET — la grille
+            # pdfplumber peut couper la dernière colonne
+            # d'années (état de résultat IAM : 2024 hors
+            # grille, seul le compte social répondait pour
+            # 2024). La lecture en lignes complète les
+            # (indicateur, année) ABSENTS des tableaux, sans
+            # jamais écraser une lecture de tableau.
+            line_results = self._metrics_from_lines(
+                page_text, page_idx, context_unit, statement_page)
+            if len(line_results) >= 3:
+                have = {(m.normalized_name, m.year) for m in results}
+                results = results + [
+                    m for m in line_results
+                    if (m.normalized_name, m.year) not in have
+                ]
         if not results and statement_page \
                 and not _is_spread_page(page):
             # Étape 45 : la page n'a donné AUCUN indicateur avec
@@ -813,6 +864,15 @@ class FinancialExtractor:
         def _wins(m: ExtractedMetric, existing: ExtractedMetric) -> bool:
             if bool(m.value) != bool(existing.value):
                 return bool(m.value)
+            # Étape 77 : le périmètre consolidé bat le social,
+            # même lu en lignes (0,85) contre un tableau social
+            # propre (1,00) — c'est le chiffre du groupe que
+            # l'utilisateur demande. Garde : la lecture
+            # consolidée doit être au moins correcte (0,7).
+            if m.consolidated != existing.consolidated:
+                winner = m if m.consolidated else existing
+                if winner.confidence >= 0.7:
+                    return m.consolidated
             if m.confidence != existing.confidence:
                 return m.confidence > existing.confidence
             if m.from_statement_page != existing.from_statement_page:

@@ -68,7 +68,17 @@ class TableAnalysisResult:
 
 
 _YEAR_RE = re.compile(r"\b(20\d{2}|19\d{2})\b")
-_SHORT_YEAR_RE = re.compile(r"31[-/ ](?:déc|dec|12)[-/ ](\d{2})\b", re.I)
+# Étape 77 : « 31-déc.-24 » (en-têtes IFRS Maroc Telecom) —
+# le point après « déc » cassait le motif, les années
+# n'étaient pas trouvées et les états consolidés entiers
+# étaient rejetés.
+_SHORT_YEAR_RE = re.compile(
+    r"31[-/ ](?:déc|dec|12)\.?[-/ ](\d{2})\b", re.I)
+# Un tableau trimestriel/semestriel n'est pas l'exercice :
+# la page de synthèse IAM « T4 2023 / T4 2024 » stockait le
+# chiffre d'affaires du trimestre (4 716) comme annuel.
+_PERIOD_RE = re.compile(
+    r"\b[TQ][1-4]\b|trimestre|semestre|quarter", re.I)
 _MIN_ROWS_FOR_FINANCIAL = 3
 
 _NUMBER_AT_END_RE = re.compile(
@@ -154,6 +164,37 @@ def analyze_table(
     if not year_cols:
         return TableAnalysisResult(statement_type=None, unit=None, multiplier=1.0)
 
+    # Étape 77 : tableau de période (T4, trimestre, semestre)
+    # — ses « années » sont des trimestres, pas l'exercice.
+    header_text = " ".join(
+        _clean_cell(c) for c in rows[header_row_idx])
+    if _PERIOD_RE.search(header_text):
+        return TableAnalysisResult(
+            statement_type=None, unit=None, multiplier=1.0)
+
+    # Étape 77 : pdfplumber décale parfois les valeurs d'une
+    # colonne par rapport à l'en-tête centré (bilan IAM :
+    # « 31-déc.-22 » en colonne 5, valeurs en colonne 6).
+    # On choisit le décalage (-1, 0, +1) qui aligne le plus
+    # de cellules numériques sous les années.
+    def _numeric_at(offset: int) -> int:
+        count = 0
+        for row in rows[header_row_idx + 1:]:
+            for col_i in year_cols:
+                j = col_i + offset
+                if 0 <= j < len(row):
+                    cell = _clean_cell(row[j])
+                    if cell and any(ch.isdigit() for ch in cell):
+                        count += 1
+        return count
+
+    best_offset = max((-1, 0, 1), key=_numeric_at)
+    if best_offset and _numeric_at(best_offset) > _numeric_at(0):
+        year_cols = {
+            col_i + best_offset: year
+            for col_i, year in year_cols.items()
+        }
+
     # Step 2: Detect unit from header row or table title
     # Étape 75 : l'unité PROPRE du tableau (sa ligne de titre
     # ou son en-tête) bat l'unité de contexte de la page.
@@ -184,7 +225,22 @@ def analyze_table(
         _, table_multiplier = detect_unit(context_unit)
 
     # Step 3: Collect row labels and detect statement type
-    label_col = 0  # assume first column is label
+    # Étape 77 : la colonne des libellés n'est pas toujours la
+    # première — le bilan IAM a une première colonne vide et
+    # les libellés en colonne 1 ; tout le bilan était sauté.
+    # On choisit, parmi les 3 premières colonnes, celle qui
+    # porte le plus de cellules texte non numériques.
+    def _text_cells(col: int) -> int:
+        count = 0
+        for row in rows[header_row_idx + 1:]:
+            if col < len(row):
+                cell = _clean_cell(row[col])
+                if cell and not any(ch.isdigit() for ch in cell):
+                    count += 1
+        return count
+
+    label_col = max(range(min(3, max(len(r) for r in rows))),
+                    key=_text_cells)
     all_labels = [_clean_cell(rows[i][label_col]) for i in range(len(rows))
                   if rows[i] and _clean_cell(rows[i][label_col])]
 
