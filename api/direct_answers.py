@@ -50,6 +50,7 @@ _UNIT_LABELS = {
     "MAD": "MAD",
     "KMAD": "milliers de MAD",
     "MMAD": "millions de MAD",
+    "BMMAD": "milliards de MAD",
 }
 
 # Conversion vers le MAD — Étape 28 : comparer ou aligner des
@@ -59,7 +60,7 @@ _UNIT_LABELS = {
 # ligne CIH portait cette unité). Une unité inconnue ou non
 # monétaire (« % ») rend les montants incomparables : on rend
 # None et le chat suit son chemin normal.
-_UNIT_TO_MAD = {"MAD": 1.0, "KMAD": 1_000.0, "MMAD": 1_000_000.0}
+_UNIT_TO_MAD = {"MAD": 1.0, "KMAD": 1_000.0, "MMAD": 1_000_000.0, "BMMAD": 1_000_000_000.0}
 
 
 def _to_mad(value, unit) -> float | None:
@@ -384,11 +385,41 @@ def _arbitrate_duplicates(db, company: Company, rows, best):
     return best
 
 
+# Étape 74 (batterie du 16 décembre) : aucun montant d'une
+# société cotée à Casablanca n'approche 5 000 milliards de MAD
+# (le bilan d'Attijariwafa, le plus gros, ≈ 700 milliards).
+# Au-delà, c'est un nombre COLLÉ à l'extraction (deux colonnes
+# fusionnées : « 8 219 028 622 430 ») — servi tel quel, il
+# produisait « marge nette CIH 2024 : 81 868 548,6 % ». Un
+# chiffre faux est pire qu'une absence honnête.
+_MAX_PLAUSIBLE_MAD = 5e12
+
+
+def _sane_rows(rows):
+    """Écarte les lignes invraisemblables avant tout choix :
+    magnitudes absurdes (nombres collés) et zéros fantômes
+    (cellule vide extraite comme 0) quand une vraie ligne
+    existe pour la même année."""
+    sane = []
+    for row in rows:
+        mad = _to_mad(row.value, row.unit)
+        if mad is not None and abs(mad) > _MAX_PLAUSIBLE_MAD:
+            continue
+        if mad is None and row.value is not None and abs(float(row.value)) > 1e13:
+            continue
+        sane.append(row)
+    years_with_value = {r.year for r in sane if r.value}
+    return [
+        r for r in sane
+        if r.value or r.year not in years_with_value
+    ]
+
+
 def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
     """La meilleure ligne par année pour un indicateur : le
     choix brut (_row_rank), puis l'arbitrage d'échelle de
     l'Étape 51 et le garde anti-doublon de l'Étape 52."""
-    rows = _metric_rows(db, company, metric)
+    rows = _sane_rows(_metric_rows(db, company, metric))
     best: dict[int, FinancialMetric] = {}
     for row in rows:
         current = best.get(row.year)

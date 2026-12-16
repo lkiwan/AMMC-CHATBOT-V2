@@ -241,7 +241,10 @@ def _render_report(spec: dict, company: Company, report: Report,
     rows = [
         (label, getattr(statement, attr))
         for attr, label in spec["fields"]
-        if getattr(statement, attr) is not None
+        # Étape 74 : une ligne à exactement 0 est un zéro
+        # fantôme d'extraction (batterie : bilan IAM 2024
+        # affichait « Créances 0, Trésorerie 0 »).
+        if getattr(statement, attr) not in (None, 0)
     ]
     if len(rows) < _MIN_ROWS:
         return None

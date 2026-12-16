@@ -145,7 +145,7 @@ def _operand_rows(db, company, candidates):
     return None, {}
 
 
-def _ratio_value(db, company, num_candidates, den_candidates, year):
+def _ratio_value(db, company, num_candidates, den_candidates, year, fmt="pct"):
     """(valeur, ligne numérateur, ligne dénominateur) pour une
     année, ou None si un ingrédient manque ou si son échelle est
     inconnue (conversion impossible -> on s'abstient)."""
@@ -159,7 +159,15 @@ def _ratio_value(db, company, num_candidates, den_candidates, year):
     den_mad = da._to_mad(den.value, den.unit)
     if num_mad is None or den_mad is None or den_mad == 0:
         return None
-    return num_mad / den_mad, num, den
+    value = num_mad / den_mad
+    # Étape 74 : un ratio en % au-delà de ±1 000 % est un
+    # ingrédient empoisonné (nombre collé, unité fausse), pas
+    # une performance — on s'abstient, l'absence honnête
+    # répondra. Le levier (format « fois », ~×12 pour une
+    # banque) n'est pas concerné.
+    if fmt == "pct" and abs(value) > 10:
+        return None
+    return value, num, den
 
 
 def _fmt_ratio(value: float, fmt: str) -> str:
@@ -246,7 +254,7 @@ def ratio_answer(question, company_normalized, year=None):
                 got = None
                 if wanted not in suspects:
                     got = _ratio_value(
-                        db, company, num_candidates, den_candidates, wanted
+                        db, company, num_candidates, den_candidates, wanted, fmt
                     )
                 if got is None:
                     computable = [
@@ -254,7 +262,7 @@ def ratio_answer(question, company_normalized, year=None):
                         if y not in suspects
                         and _ratio_value(
                             db, company, num_candidates,
-                            den_candidates, y,
+                            den_candidates, y, fmt,
                         )
                     ]
                     return _ratio_absent(label, company, wanted, computable)
@@ -288,7 +296,7 @@ def ratio_answer(question, company_normalized, year=None):
                     skipped.append(y)
                     continue
                 got = _ratio_value(
-                    db, company, num_candidates, den_candidates, y
+                    db, company, num_candidates, den_candidates, y, fmt
                 )
                 if got is None:
                     continue
@@ -367,7 +375,7 @@ def ratio_comparison_answer(question, year=None):
                     sides.append((company.name, None, None, None))
                     continue
                 got = _ratio_value(db, company, num_candidates,
-                                   den_candidates, y)
+                                   den_candidates, y, fmt)
                 if got is None:
                     sides.append((company.name, None, None, None))
                     continue
