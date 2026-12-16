@@ -83,6 +83,15 @@ class ExtractedMetric:
     # le consolidé bat le social (CA IAM 2024 : 36 699
     # consolidé contre 18 391 social, tous deux propres).
     consolidated: bool = False
+    # Étape 81 (Phase 0 gabarits) : le scope PERSISTÉ.
+    # 'consolide' | 'social' | 'inconnu' — inconnu quand la
+    # page précède tout titre de section (avant, le booléen
+    # ci-dessus confondait « social » et « pas encore vu »).
+    # framework : cadre comptable détecté ('ifrs', 'pcec',
+    # 'assurance') ou None ; la distinction banque/industriel
+    # viendra avec les gabarits.
+    scope: str = "inconnu"
+    framework: Optional[str] = None
 
 
 @dataclass
@@ -448,7 +457,12 @@ class FinancialExtractor:
         confidence_threshold: float = 0.3,
         debug: bool = False,
     ) -> None:
-        self._scope_consolidated = False
+        # Étape 81 : scope tri-état — None tant qu'aucun
+        # titre de section n'a été vu (« inconnu » persisté),
+        # puis 'consolide' / 'social'. framework : cadre
+        # détecté dans les en-têtes, None si inconnu.
+        self._scope: str | None = None
+        self._framework: str | None = None
         self.confidence_threshold = confidence_threshold
         self.debug = debug
 
@@ -498,15 +512,18 @@ class FinancialExtractor:
                 # sociaux » se suivent ; la page d'état elle-même
                 # ne dit pas toujours son périmètre (état de
                 # résultat IAM p.25), la section le dit.
-                self._scope_consolidated = False
+                self._scope = None
+                self._framework = None
                 for page_idx, page in enumerate(pdf.pages, start=1):
                     try:
                         for view in _page_views(page):
                             page_metrics = self._process_page(
                                 view, page_idx)
                             for m in page_metrics:
+                                m.scope = self._scope or "inconnu"
                                 m.consolidated = \
-                                    self._scope_consolidated
+                                    self._scope == "consolide"
+                                m.framework = self._framework
                             metrics.extend(page_metrics)
                     except Exception as exc:
                         msg = f"Page {page_idx}: {type(exc).__name__}: {exc}"
@@ -609,9 +626,21 @@ class FinancialExtractor:
         # lue dans l'en-tête de page.
         head = _fold(page_text[:600])
         if "comptes consolides" in head:
-            self._scope_consolidated = True
+            self._scope = "consolide"
         elif "comptes sociaux" in head:
-            self._scope_consolidated = False
+            self._scope = "social"
+        # Étape 81 : cadre comptable, marqueurs explicites
+        # seulement — jamais deviné depuis le secteur. La
+        # distinction ifrs_banque / ifrs_industriel viendra
+        # avec les gabarits (phase 1/3).
+        wide_head = _fold(page_text[:2000])
+        if "plan comptable des etablissements de credit" in wide_head:
+            self._framework = "pcec"
+        elif "code des assurances" in wide_head:
+            self._framework = "assurance"
+        elif ("normes internationales d information financiere" in wide_head
+              or "normes ifrs" in wide_head):
+            self._framework = "ifrs"
         # Étape 54 : une page d'annexe (ventilation, transition,
         # périmètre partiel) est ignorée ENTIÈREMENT — voir
         # _is_annex_page. Avant cette étape, l'exclusion ne

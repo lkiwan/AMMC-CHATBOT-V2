@@ -208,8 +208,8 @@ def _sector_benchmark(db, company_normalized, metric, year):
         suspects = _suspect_years(rows)
         if year in suspects or (year - 1) in suspects:
             continue
-        v1 = da._to_mad(r1.value, r1.unit)
-        v0 = da._to_mad(r0.value, r0.unit)
+        v1 = da.row_mad(r1)
+        v0 = da.row_mad(r0)
         if v1 is None or v0 is None:
             continue
         g = _growth(v1, v0)
@@ -275,15 +275,15 @@ def _build(company_normalized, metric, wanted):
         suspects = _suspect_years(rows)
         if year in suspects or (year - 1) in suspects:
             return None  # unité suspecte : on ne juge pas
-        v1 = da._to_mad(row1.value, row1.unit)
-        v0 = da._to_mad(row0.value, row0.unit)
+        v1 = da.row_mad(row1)
+        v0 = da.row_mad(row0)
         if v1 is None or v0 is None:
             return None  # échelle inconnue : on s'abstient
         g1 = _growth(v1, v0)
         if g1 is None and v1 != 0:
             return None
         rowm1 = rows.get(year - 2)
-        vm1 = da._to_mad(rowm1.value, rowm1.unit) if rowm1 else None
+        vm1 = da.row_mad(rowm1) if rowm1 else None
         g0 = _growth(v0, vm1) if vm1 is not None else None
 
         label = da._label_for(metric, row1.metric_name).lower()

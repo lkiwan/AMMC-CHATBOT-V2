@@ -115,7 +115,7 @@ def presentation_answer(
                     return None
             rows = figures[chosen]
             mads = {
-                metric: da._to_mad(row.value, row.unit)
+                metric: da.row_mad(row)
                 for metric, row in rows
             }
             rows = [(m, r) for m, r in rows if mads[m] is not None]

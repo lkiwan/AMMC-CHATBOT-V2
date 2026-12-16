@@ -374,6 +374,16 @@ def _build_company_index(meta_map: dict | None = None) -> dict[str, str]:
     for sigle, norm in _KNOWN_SIGLES.items():
         if norm in seen:
             _add(sigle, norm)
+    # Étape 81 : alias historiques et sigles usuels
+    # (bmce → Bank of Africa, attijari, wafa → Wafa
+    # Assurance et jamais Attijariwafa) — registre
+    # api/company_aliases.py, même garde d'existence et
+    # même filtre d'ambiguïté.
+    from api.company_aliases import resolution_aliases
+
+    for alias, norm in resolution_aliases().items():
+        if norm in seen:
+            _add(alias, norm)
     # Ne garder que les alias sans ambiguïté (une seule société).
     return {a: next(iter(ns)) for a, ns in candidates.items() if len(ns) == 1}
 
@@ -1036,23 +1046,48 @@ def _unknown_company_answer(question: str):
     Ne se déclenche que si aucune société connue n'est écrite
     dans la question (une comparaison avec une société connue
     suit son chemin normal) et si la question porte un
-    indicateur ou la forme télégraphique."""
+    indicateur ou la forme télégraphique.
+
+    Étape 81 : les sociétés hors périmètre CONNUES (OCP,
+    Banque Populaire, Marjane — api/company_aliases.py)
+    reçoivent leur réponse préparée, y compris pour une
+    question de cotation sans indicateur (« wach ocp
+    cotée ? »)."""
     if _resolve_company(question, None) is not None:
-        return None
-    unknown = _named_unknown_company(question) or _terse_unknown_company(question)
-    if unknown is None:
         return None
     from extraction.vocabulary import (
         normalize_metric_name_fuzzy as normalize_metric_name,
     )
 
     terse = len(question.split()) <= 6 and _resolve_year(question, None) is not None
-    if (
-        normalize_metric_name(question) is None
-        and not terse
-        and not detect_dividend(question)
-        and detect_statement_kind(question) is None
-    ):
+    has_request = (
+        normalize_metric_name(question) is not None
+        or terse
+        or detect_dividend(question)
+        or detect_statement_kind(question) is not None
+    )
+    from api.company_aliases import boundary_match
+
+    boundary = boundary_match(question)
+    if boundary is not None:
+        listing_words = (
+            "cotee", "cote", "bourse", "action", "actions",
+            "investir", "investissement", "acheter", "nchri",
+        )
+        folded = _fold(question)
+        if has_request or any(
+            re.search(rf"\b{w}\b", folded) for w in listing_words
+        ):
+            return (
+                f"**{boundary.alias.upper() if len(boundary.alias) <= 4 else boundary.alias.title()}** : "
+                f"{boundary.note_fr}. Posez-moi une question sur "
+                f"une société cotée — par exemple : « Quel est le "
+                f"résultat net de COSUMAR en 2024 ? »"
+            ), []
+    unknown = _named_unknown_company(question) or _terse_unknown_company(question)
+    if unknown is None:
+        return None
+    if not has_request:
         return None
     meta = _get_scraper_meta()
     companies = {

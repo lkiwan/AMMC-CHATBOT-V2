@@ -31,6 +31,7 @@ from db.models import (
 from db.session import check_connection, get_db
 from extraction.confidence import is_plausible_magnitude
 from extraction.financial_extractor import ExtractionResult, FinancialExtractor
+from extraction.vocabulary import value_to_mad
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -142,13 +143,16 @@ def persist_result(db, report: Report, result: ExtractionResult,
                 report.id, m.normalized_name, m.year, m.value, m.unit,
             )
             continue
+        # Étape 81 : la clé porte le scope — consolidé et
+        # social du même champ coexistent, chacun sa ligne.
+        scope = getattr(m, "scope", None) or "inconnu"
         existing = (
             db.query(FinancialMetric)
             .filter_by(
                 report_id              = report.id,
                 normalized_metric_name = m.normalized_name,
                 year                   = m.year,
-                statement_type         = m.statement_type,
+                scope                  = scope,
             )
             .first()
         )
@@ -170,6 +174,10 @@ def persist_result(db, report: Report, result: ExtractionResult,
                 existing.unit              = _trunc(m.unit, 50)
                 existing.confidence        = m.confidence
                 existing.validation_warning = m.validation_warning
+                # Étape 81 : provenance à jour avec la valeur.
+                existing.framework  = getattr(m, "framework", None)
+                existing.value_mad  = value_to_mad(m.value, m.unit)
+                existing.unit_source = None if m.unit else "inconnue"
             continue
 
         db.add(FinancialMetric(
@@ -184,6 +192,12 @@ def persist_result(db, report: Report, result: ExtractionResult,
             value                  = m.value,
             unit                   = _trunc(m.unit, 50),
             currency               = m.currency,
+            # Étape 81 (Phase 0) : scope persisté, cadre quand
+            # connu, valeur MAD convertie une fois ici.
+            scope                  = scope,
+            framework              = getattr(m, "framework", None),
+            value_mad              = value_to_mad(m.value, m.unit),
+            unit_source            = None if m.unit else "inconnue",
             source_page            = m.source_page,
             source_text            = m.source_text,
             confidence             = m.confidence,

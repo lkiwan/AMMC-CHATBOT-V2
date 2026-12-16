@@ -149,7 +149,7 @@ def _suspect_years(rows: dict) -> set[int]:
     juger, aucun suspect."""
     converted = {}
     for y, row in rows.items():
-        v = da._to_mad(row.value, row.unit)
+        v = da.row_mad(row)
         if v is not None and v != 0:
             converted[y] = abs(v)
     if len(converted) < 3:
@@ -184,8 +184,8 @@ def _ratio_value(db, company, num_candidates, den_candidates, year, fmt="pct"):
     den = den_rows.get(year)
     if num is None or den is None:
         return None
-    num_mad = da._to_mad(num.value, num.unit)
-    den_mad = da._to_mad(den.value, den.unit)
+    num_mad = da.row_mad(num)
+    den_mad = da.row_mad(den)
     # Étape 80 : un dénominateur négatif (CA, PNB, actif,
     # capitaux propres) est une ligne mal lue, pas une
     # performance — « marge nette cih 2024 » servait −12,1 %
@@ -488,7 +488,7 @@ def _bfr_value(db, company, year):
         row = da._best_rows(db, company, metric).get(year)
         if row is None:
             return None
-        mad = da._to_mad(row.value, row.unit)
+        mad = da.row_mad(row)
         if mad is None:
             return None
         parts[metric] = row

@@ -60,7 +60,10 @@ _UNIT_LABELS = {
 # ligne CIH portait cette unité). Une unité inconnue ou non
 # monétaire (« % ») rend les montants incomparables : on rend
 # None et le chat suit son chemin normal.
-_UNIT_TO_MAD = {"MAD": 1.0, "KMAD": 1_000.0, "MMAD": 1_000_000.0, "BMMAD": 1_000_000_000.0}
+# Étape 81 : les facteurs vivent dans le vocabulaire, partagés
+# avec l'extraction qui convertit à l'écriture (value_mad).
+from extraction.vocabulary import UNIT_TO_MAD as _UNIT_TO_MAD
+from extraction.vocabulary import value_to_mad as _value_to_mad
 
 
 def _to_mad(value, unit) -> float | None:
@@ -70,12 +73,26 @@ def _to_mad(value, unit) -> float | None:
     # redire sur chaque page). Deviner ×1 fabriquerait des
     # écarts faux dans les comparaisons ; on rend None, comme
     # pour une unité non monétaire.
-    if not unit:
+    return _value_to_mad(value, unit)
+
+
+def row_mad(row) -> float | None:
+    """Le montant MAD d'une ligne stockée : value_mad quand
+    l'extraction l'a converti à l'écriture (Étape 81),
+    sinon conversion à la lecture (lignes héritées)."""
+    stored = getattr(row, "value_mad", None)
+    if stored is not None:
+        return float(stored)
+    return _to_mad(row.value, row.unit)
+
+
+def format_mad_human(mad: float | None) -> str | None:
+    """« 11 682 774 milliers de MAD » ne se lit pas ; « ≈ 11,7
+    milliards de MAD » oui (Phase 0, unités humaines).
+    None sous le milliard : l'unité stockée suffit."""
+    if mad is None or abs(mad) < 1_000_000_000:
         return None
-    mult = _UNIT_TO_MAD.get(unit.upper())
-    if mult is None or value is None:
-        return None
-    return float(value) * mult
+    return f"≈ {_fmt(mad / 1_000_000_000)} milliards de MAD"
 
 
 def _display_unit(mad_values: list[float]) -> tuple[str, float]:
@@ -162,14 +179,24 @@ def _wanted_year(year) -> int | None:
         return None
 
 
+# Étape 81 : arbitrage de scope — consolidé d'abord (le
+# périmètre que les utilisateurs entendent par défaut),
+# inconnu ensuite (lignes héritées, déjà arbitrées à la
+# déduplication en faveur du consolidé), social seulement
+# si rien d'autre n'existe. Toutes les lignes héritées
+# étant 'inconnu', le classement entre elles ne change pas.
+_SCOPE_RANK = {"consolide": 2, "inconnu": 1, "social": 0}
+
+
 def _row_rank(db, row: FinancialMetric) -> tuple:
     """L'ordre de préférence entre deux lignes du même
     indicateur et de la même année : unité monétaire d'abord
-    (Étape 28b), confiance ensuite, rapport de l'année
-    elle-même en dernier."""
+    (Étape 28b), scope ensuite (Étape 81), confiance, puis
+    rapport de l'année elle-même."""
     own = 1 if _report_year(db, row) == row.year else 0
     money = 1 if (row.unit or "MAD").upper() in _UNIT_TO_MAD else 0
-    return (money, float(row.confidence), own)
+    scope = _SCOPE_RANK.get(getattr(row, "scope", None) or "inconnu", 1)
+    return (money, scope, float(row.confidence), own)
 
 
 def _metric_rows(db, company: Company, metric: str):
@@ -244,7 +271,7 @@ def _company_scale_mad(db, company: Company, year: int) -> float | None:
         rows = _raw_best_rows(db, company, anchor_metric)
         mads = [
             mad
-            for mad in (_to_mad(r.value, r.unit) for r in rows.values())
+            for mad in (row_mad(r) for r in rows.values())
             if mad
         ]
         if mads:
@@ -286,7 +313,7 @@ def _arbitrate_scale(db, company: Company, rows, best):
         cands = by_year.get(year, [])
         if len(cands) < 2:
             continue
-        mads = {id(r): _to_mad(r.value, r.unit) for r in cands}
+        mads = {id(r): row_mad(r) for r in cands}
         known = [v for v in mads.values() if v]
         if len(known) < 2 or max(known) / min(known) <= _DIVERGENCE:
             continue
@@ -349,7 +376,7 @@ def _arbitrate_duplicates(db, company: Company, rows, best):
     for row in rows:
         by_year.setdefault(row.year, []).append(row)
     chosen_mad = {
-        year: _to_mad(row.value, row.unit) for year, row in best.items()
+        year: row_mad(row) for year, row in best.items()
     }
     years = sorted(y for y, v in chosen_mad.items() if v is not None)
     for i, y1 in enumerate(years):
@@ -369,8 +396,8 @@ def _arbitrate_duplicates(db, company: Company, rows, best):
             for year in (y1, y2):
                 different = [
                     r for r in by_year.get(year, [])
-                    if _to_mad(r.value, r.unit) is not None
-                    and _to_mad(r.value, r.unit) != chosen_mad[year]
+                    if row_mad(r) is not None
+                    and row_mad(r) != chosen_mad[year]
                 ]
                 if different:
                     alts[year] = max(
@@ -378,7 +405,7 @@ def _arbitrate_duplicates(db, company: Company, rows, best):
             if len(alts) == 1:
                 year, alt_row = next(iter(alts.items()))
                 best[year] = alt_row
-                chosen_mad[year] = _to_mad(alt_row.value, alt_row.unit)
+                chosen_mad[year] = row_mad(alt_row)
             else:
                 for year in (y1, y2):
                     best[year]._scale_suspect = True
@@ -423,7 +450,7 @@ def _sane_rows(rows, metric=None):
     une sœur positive existe (Étape 80)."""
     sane = []
     for row in rows:
-        mad = _to_mad(row.value, row.unit)
+        mad = row_mad(row)
         if mad is not None and abs(mad) > _MAX_PLAUSIBLE_MAD:
             continue
         if mad is None and row.value is not None and abs(float(row.value)) > 1e13:
@@ -486,8 +513,17 @@ def _label_for(normalized: str, fallback: str) -> str:
     """Le libellé français propre d'un indicateur (« Résultat
     net »), au lieu du libellé brut stocké — qui peut être un
     en-tête de tableau entier de 300 caractères (batterie du
-    4 décembre 2026, Q3). Les phrases canoniques vivent dans le
-    suggesteur ; on retire l'article et on met la majuscule."""
+    4 décembre 2026, Q3). Étape 81 : le registre des champs
+    est la source (31 libellés) ; le suggesteur reste en
+    secours pour tout nom hors registre."""
+    try:
+        from extraction.registry import get_field
+
+        f = get_field(normalized)
+        if f is not None:
+            return f.label_fr
+    except Exception:
+        pass
     try:
         from api.suggest import _METRICS
 
@@ -517,6 +553,19 @@ def _render_single(company: Company, row: FinancialMetric, source: dict) -> str:
             f"base structurée, recopié sans calcul du modèle."
         )
     unit = _UNIT_LABELS.get(row.unit, row.unit)
+    # Étape 81 : unité humaine — un montant en milliers à
+    # 9 chiffres se relit en milliards entre parenthèses.
+    human = ""
+    if (row.unit or "").upper() == "KMAD":
+        readable = format_mad_human(row_mad(row))
+        if readable:
+            human = f" ({readable})"
+    # Étape 81 : un chiffre social servi faute de consolidé
+    # est ÉTIQUETÉ — jamais présenté comme le périmètre
+    # par défaut.
+    scope_note = ""
+    if getattr(row, "scope", None) == "social":
+        scope_note = " (comptes sociaux)"
     # Étape 51 : une ligne marquée par l'arbitrage d'échelle
     # (candidates incompatibles, aucune tranchée) se sert
     # avec un ⚠, jamais comme un montant sec.
@@ -529,7 +578,7 @@ def _render_single(company: Company, row: FinancialMetric, source: dict) -> str:
         )
     return (
         f"**{_label_for(row.normalized_metric_name, row.metric_name)} — {company.name} ({row.year}) : "
-        f"{_fmt(row.value)} {unit}**{warn}\n\n"
+        f"{_fmt(row.value)} {unit}{human}**{scope_note}{warn}\n\n"
         f"Chiffre extrait du rapport annuel (p.{source['page']}) — "
         f"base structurée, recopié sans calcul du modèle."
     )
@@ -547,7 +596,7 @@ def _deviant_years(best, years):
     converted = {
         y: mad
         for y in years
-        if (mad := _to_mad(best[y].value, best[y].unit)) is not None
+        if (mad := row_mad(best[y])) is not None
     }
     if len(converted) < 3:
         return []
@@ -733,8 +782,8 @@ def comparison_answer(
             (c1, r1, s1), (c2, r2, s2) = parts
             # Étape 28 : conversion dans une unité commune avant
             # tout affichage ; unité non monétaire = incomparable.
-            mad1 = _to_mad(r1.value, r1.unit)
-            mad2 = _to_mad(r2.value, r2.unit)
+            mad1 = row_mad(r1)
+            mad2 = row_mad(r2)
             if mad1 is None or mad2 is None:
                 return None
             unit, divisor = _display_unit([mad1, mad2])

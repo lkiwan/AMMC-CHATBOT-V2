@@ -249,6 +249,40 @@ class FinancialMetric(Base):
     currency: Mapped[str] = mapped_column(String(10), default="MAD", nullable=False)
     period: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
 
+    # Étape 81 (Phase 0 gabarits) — provenance du périmètre.
+    # scope : 'consolide' | 'social' | 'inconnu'. Les lignes
+    # héritées d'avant la migration 005 sont 'inconnu' : le
+    # serving les traite comme avant (l'arbitrage de
+    # déduplication avait déjà préféré le consolidé), et la
+    # première ré-extraction gabarits les remplace. Avant,
+    # le scope n'existait qu'en mémoire dans l'extracteur :
+    # impossible d'auditer un mélange consolidé/social.
+    scope: Mapped[str] = mapped_column(
+        String(12), default="inconnu", server_default="inconnu",
+        nullable=False,
+    )
+    # Cadre comptable quand il est connu ('ifrs', 'pcec',
+    # 'assurance', puis 'ifrs_banque'/'pcg'/… aux gabarits).
+    framework: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    # Valeur convertie en MAD UNE fois, à l'écriture, avec
+    # les facteurs du vocabulaire. NULL si l'unité est
+    # inconnue : présent mais non servable, jamais deviné.
+    value_mad: Mapped[Optional[float]] = mapped_column(
+        Numeric(precision=24, scale=4), nullable=True
+    )
+    # D'où vient l'unité : 'tableau' | 'page' | 'section' |
+    # 'inconnue'. NULL = provenance non suivie (lignes
+    # héritées, extraction actuelle).
+    unit_source: Mapped[Optional[str]] = mapped_column(String(12), nullable=True)
+    # Comparatif retraité (N-1 republicé) vs origine.
+    is_restated: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    # Pour les lignes « dont » des gabarits : le champ parent.
+    parent_field: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    # NULL = total société ; sinon libellé de segment (IFRS 8).
+    segment: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+
     # Provenance
     source_page: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     source_section: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
@@ -274,12 +308,68 @@ class FinancialMetric(Base):
     report: Mapped["Report"] = relationship(back_populates="metrics")
 
     __table_args__ = (
-        UniqueConstraint("report_id", "normalized_metric_name", "year", "statement_type",
-                         name="uq_metric_report_name_year"),
+        # Étape 81 : l'unicité porte le scope et le segment —
+        # un même champ consolidé ET social dans le même
+        # rapport ne collisionne plus. En PostgreSQL la
+        # migration 005 crée l'index unique sur
+        # coalesce(segment,'') (NULL = total société) ;
+        # cette contrainte déclarative couvre les tests.
+        UniqueConstraint("report_id", "normalized_metric_name", "year",
+                         "scope", "segment",
+                         name="uq_metric_v2"),
         Index("ix_metrics_company_year", "company_id", "year"),
         Index("ix_metrics_name_year", "company_id", "normalized_metric_name", "year"),
         Index("ix_metrics_category", "metric_category"),
+        Index("ix_metrics_serve", "company_id", "normalized_metric_name",
+              "year", "scope"),
     )
+
+
+# ── Registre des champs (miroir base) ───────────────────────────────
+
+class FieldRegistry(Base):
+    """Miroir requêtable de extraction/registry.py (Étape 81).
+
+    Le CODE est la source de vérité (versionné par git) ;
+    cette table est un cache pour le serving, les
+    classements et les tableaux de bord de remplissage.
+    Rechargée par extraction.registry.sync_field_registry(),
+    jamais éditée à la main."""
+    __tablename__ = "field_registry"
+
+    name: Mapped[str] = mapped_column(String(80), primary_key=True)
+    label_fr: Mapped[str] = mapped_column(String(200), nullable=False)
+    category: Mapped[str] = mapped_column(String(50), nullable=False)
+    statement: Mapped[str] = mapped_column(String(50), nullable=False)
+    kind: Mapped[str] = mapped_column(String(12), default="detail", nullable=False)
+    frameworks: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    aliases_question: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    structurally_positive: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    unit_family: Mapped[str] = mapped_column(
+        String(20), default="monnaie", nullable=False
+    )
+    source: Mapped[str] = mapped_column(String(20), default="etat", nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class CompanyAlias(Base):
+    """Alias historiques et sociétés hors périmètre (Étape 81).
+
+    Miroir de api/company_aliases.py (le code est la source,
+    le serving lit le code — pas de dépendance base dans le
+    chemin de réponse). status : 'cotee' | 'non_cotee' |
+    'ancien_nom' | 'groupe'. company_id NULL si non cotée ;
+    note_fr = la réponse honnête préparée."""
+    __tablename__ = "company_aliases"
+
+    alias_folded: Mapped[str] = mapped_column(String(160), primary_key=True)
+    company_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("companies.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    note_fr: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
 # ── Income Statement ──────────────────────────────────────────────────────────

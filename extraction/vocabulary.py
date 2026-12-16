@@ -45,6 +45,33 @@ def _fold(text: str) -> str:
     return re.sub(r"\s+", " ", ascii_).strip()
 
 
+# ── Unités monétaires : UNE table de conversion pour tout le
+# projet (Étape 81, Phase 0 gabarits). L'extraction convertit
+# une fois à l'écriture (financial_metrics.value_mad), le
+# serving relit cette valeur ; les deux côtés doivent utiliser
+# exactement les mêmes facteurs, sinon les ratios héritent
+# d'écarts d'échelle. Une unité absente ou non monétaire
+# (« % ») rend None : l'échelle est inconnue, on ne devine
+# jamais ×1 (Étape 29b).
+UNIT_TO_MAD: dict[str, float] = {
+    "MAD": 1.0,
+    "KMAD": 1_000.0,
+    "MMAD": 1_000_000.0,
+    "BMMAD": 1_000_000_000.0,
+}
+
+
+def value_to_mad(value, unit) -> float | None:
+    """Valeur convertie en MAD, ou None si l'unité est absente
+    ou non monétaire."""
+    if not unit or value is None:
+        return None
+    mult = UNIT_TO_MAD.get(str(unit).upper())
+    if mult is None:
+        return None
+    return float(value) * mult
+
+
 # ── Le dictionnaire : nom unique → toutes ses écritures connues ────────────────────────────────────────────────────────
 # Format: {normalized_name: [alias_patterns ...]}
 # Each alias can be a substring that triggers the mapping.
