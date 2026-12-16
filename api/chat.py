@@ -57,6 +57,84 @@ from api.presentation import presentation_answer
 from api.interpretation import interpretation_answer
 from api.ratios import bfr_answer, ratio_answer, ratio_comparison_answer
 from api.conversation import conversation_answer
+from api.glossary import definition_answer
+from api.dividends import dividend_answer, detect_dividend
+
+
+def _history_frame(history):
+    """Étape 80 : le CADRE de la dernière question complète —
+    ce qu'un suivi (« 2023 », « et lesieur ? ») doit reprendre
+    en ne changeant que l'emplacement dit. Avant, seul
+    l'indicateur simple comptait : après « bilan cosumar
+    2024 », un « 2023 » nu recevait le guide générique, et
+    après « marge nette cosumar 2024 », « et lesieur ? »
+    aussi (batterie du 16 décembre) — un état ou un ratio
+    n'est pas un indicateur du vocabulaire. Rend le mot
+    déclencheur à réinjecter dans la question de suivi, ou
+    None."""
+    if not history:
+        return None
+    from api.ratios import _detect_bfr, _detect_ratio
+    from extraction.vocabulary import (
+        normalize_metric_name_fuzzy as normalize_metric_name,
+    )
+
+    for item in reversed(history):
+        if not (isinstance(item, dict) and item.get("role") == "user"
+                and item.get("content")):
+            continue
+        content = item["content"]
+        spec = detect_statement_kind(content)
+        if spec is not None:
+            return {"bilan": "bilan", "cpc": "cpc",
+                    "flux": "flux de tresorerie"}[spec["kind"]]
+        if detect_dividend(content):
+            return "dividende"
+        ratio = _detect_ratio(content)
+        if ratio is not None:
+            return ratio[0].split(" (")[0].lower()
+        if _detect_bfr(content):
+            return "bfr"
+        metric = normalize_metric_name(content)
+        if metric is not None:
+            return _METRIC_QUESTION_LABELS.get(
+                metric, metric.replace("_", " "))
+    return None
+
+
+def _followup_question(question: str, history) -> str:
+    """Étape 80 : la question EFFECTIVE pour les couches
+    déterministes. Si elle ne nomme ni état, ni ratio, ni
+    BFR, ni dividende, ni indicateur, mais nomme une société
+    ou une année, et que la conversation porte un cadre
+    (voir _history_frame), on réinjecte le déclencheur du
+    cadre : « 2023 » après « bilan cosumar 2024 » devient
+    « 2023 bilan », « et lesieur ? » après « marge nette
+    cosumar 2024 » devient « et lesieur ? marge nette ». La
+    société et l'année effectives viennent déjà de
+    _effective_context ; seul le TYPE de demande manquait."""
+    from api.ratios import _detect_bfr, _detect_ratio
+    from extraction.vocabulary import (
+        normalize_metric_name_fuzzy as normalize_metric_name,
+    )
+
+    if (
+        detect_statement_kind(question) is not None
+        or detect_dividend(question)
+        or _detect_ratio(question) is not None
+        or _detect_bfr(question)
+        or normalize_metric_name(question) is not None
+    ):
+        return question
+    if (
+        _resolve_company(question, None) is None
+        and _resolve_year(question, None) is None
+    ):
+        return question
+    frame = _history_frame(history)
+    if frame is None:
+        return question
+    return f"{question} {frame}"
 
 
 def _is_followup(question: str, history) -> bool:
@@ -76,7 +154,9 @@ def _is_followup(question: str, history) -> bool:
     )):
         return False
     prev_company, _prev_year, prev_metric = _history_context(history)
-    if not prev_company or not prev_metric:
+    # Étape 80 : le cadre peut être un état, un ratio, un BFR
+    # ou un dividende, pas seulement un indicateur simple.
+    if not prev_company or not (prev_metric or _history_frame(history)):
         return False
     if _resolve_year(question, None) is not None:
         return True
@@ -432,6 +512,7 @@ _METRIC_QUESTION_LABELS = {
     "gross_margin": "marge brute",
     "operating_cash_flow": "flux de trésorerie d'exploitation",
     "dividends": "dividendes",
+    "dividend_per_share": "dividende par action",
 }
 
 
@@ -476,12 +557,24 @@ def resolve_context(question, company, year, history):
         name = _company_display_name(eff_company)
         if label and name:
             asked = f"Quel est le {label} de {name} en {years[0]} ?"
+    # Étape 80 : un état demandé (ou repris par un suivi) fait
+    # partie du contexte exposé — le client range l'échange
+    # dans la conversation du couple et régénère la question.
+    spec = detect_statement_kind(_followup_question(question, history))
+    statement_kind = spec["kind"] if spec else None
+    if asked is None and statement_kind and eff_company and years and years[0]:
+        name = _company_display_name(eff_company)
+        label = {"bilan": "le bilan", "cpc": "le compte de produits et charges",
+                 "flux": "le tableau de flux de trésorerie"}[statement_kind]
+        if name:
+            asked = f"Donne-moi {label} de {name} en {years[0]}"
     return {
         "company": eff_company,
         "company_name": _company_display_name(eff_company),
         "year": str(years[0]) if years and years[0] else None,
         "metric": metric,
         "kind": kind,
+        "statement": statement_kind,
         "asked_question": asked,
     }
 
@@ -866,6 +959,77 @@ def _named_unknown_company(question: str) -> str | None:
     return None
 
 
+# Mots qui occupent la place de l'indicateur ou de la
+# grammaire dans une question télégraphique — jamais une
+# société inconnue.
+_TERSE_KNOWN_WORDS = _UNKNOWN_STOP | {
+    "et", "en", "de", "du", "des", "la", "le", "les", "au", "aux",
+    "pour", "par", "sur", "dans", "quel", "quelle", "est", "sont",
+    "the", "of", "in", "for", "show", "me", "give", "what", "is",
+    "marge", "nette", "brute", "exploitation", "roe", "roa", "roi",
+    "levier", "endettement", "dividende", "dividendes", "dividend",
+    "dps", "capitaux", "propres", "tresorerie", "dette", "capital",
+    "social", "revenue", "income", "equity", "assets", "sheet",
+    "balance", "statement", "cash", "flow", "net", "gross",
+    "margin", "operating", "action", "annee", "exercice",
+}
+
+
+def _terse_unknown_company(question: str) -> str | None:
+    """Étape 80 : la société inconnue en MINUSCULES. La
+    détection de l'Étape 71 exigeait une majuscule : « rn
+    tesla 2024 » (batterie du 16 décembre) partait dans la
+    recherche libre. Dans la forme télégraphique d'Omar
+    (info + société + année), un mot inconnu à la place de
+    la société EST une société inconnue. Même lecture pour
+    « … de tesla en 2024 » dans une phrase complète. Les
+    mots d'indicateur, sigles et mots-outils sont exclus ;
+    une société connue anywhere annule (comparaison)."""
+    global _COMPANY_INDEX
+    if _COMPANY_INDEX is None:
+        _COMPANY_INDEX = _build_company_index()
+    if _resolve_company(question, None) is not None:
+        return None
+    folded = _fold(question)
+    tokens = re.findall(r"[a-z][a-z0-9&.-]*", folded)
+    year = _resolve_year(question, None)
+    if year is None:
+        return None
+    from extraction.vocabulary import (
+        normalize_metric_name_fuzzy as normalize_metric_name,
+    )
+    from api.ratios import _detect_bfr, _detect_ratio
+
+    has_request = (
+        normalize_metric_name(question) is not None
+        or _detect_ratio(question) is not None
+        or _detect_bfr(question)
+        or detect_statement_kind(question) is not None
+        or detect_dividend(question)
+    )
+    if not has_request:
+        return None
+    candidates = []
+    if len(tokens) <= 6:
+        candidates = tokens
+    else:
+        # Phrase complète : le mot juste après « de » quand
+        # une année suit (« résultat net de tesla en 2024 »).
+        for i, tok in enumerate(tokens[:-1]):
+            if tok == "de":
+                candidates.append(tokens[i + 1])
+    for tok in candidates:
+        tok = tok.strip(" .-")
+        if len(tok) < 3 or tok.isdigit():
+            continue
+        if tok in _TERSE_KNOWN_WORDS or tok in _COMPANY_INDEX:
+            continue
+        if tok.split("-")[0] in _TERSE_KNOWN_WORDS:
+            continue
+        return tok
+    return None
+
+
 def _unknown_company_answer(question: str):
     """Étape 71 : la société nommée n'est pas dans le corpus —
     réponse immédiate et honnête, sans recherche ni modèle.
@@ -875,7 +1039,7 @@ def _unknown_company_answer(question: str):
     indicateur ou la forme télégraphique."""
     if _resolve_company(question, None) is not None:
         return None
-    unknown = _named_unknown_company(question)
+    unknown = _named_unknown_company(question) or _terse_unknown_company(question)
     if unknown is None:
         return None
     from extraction.vocabulary import (
@@ -883,7 +1047,12 @@ def _unknown_company_answer(question: str):
     )
 
     terse = len(question.split()) <= 6 and _resolve_year(question, None) is not None
-    if normalize_metric_name(question) is None and not terse:
+    if (
+        normalize_metric_name(question) is None
+        and not terse
+        and not detect_dividend(question)
+        and detect_statement_kind(question) is None
+    ):
         return None
     meta = _get_scraper_meta()
     companies = {
@@ -911,6 +1080,15 @@ _SECTOR_ADJECTIVES = {
     "miniere": "Mines",
     "miniers": "Mines",
     "agroalimentaire": "Agro alimentaire",
+    # Étape 80 : pluriels et féminins — « entreprises
+    # agroalimentaires » ratait la liste (batterie).
+    "agroalimentaires": "Agro alimentaire",
+    "minieres": "Mines",
+    "immobilieres": "Sociétés immobilières et hôtelières",
+    "hotelieres": "Sociétés immobilières et hôtelières",
+    "hoteliere": "Sociétés immobilières et hôtelières",
+    "metallurgiques": "Industrie métallurgique",
+    "assurances": "Assurances et Courtage",
     "telecom": "Télécommunications et nouvelles technologies",
     "telecoms": "Télécommunications et nouvelles technologies",
     "immobilier": "Sociétés immobilières et hôtelières",
@@ -931,10 +1109,20 @@ def _sector_listing_answer(question: str):
     question thématique (« parle-moi des banques ») garde son
     chemin de recherche filtrée."""
     folded = _fold(question)
-    if not any(w in folded for w in (
+    # Étape 80 : « entreprises agroalimentaires » est une
+    # demande de liste même sans « du secteur » — le mot
+    # entreprises/sociétés + un adjectif de secteur suffit.
+    # « parle-moi des banques » (thématique) ne porte ni l'un
+    # ni l'autre : son chemin de recherche est préservé.
+    tokens = [t.split("'")[-1].strip("?.,") for t in folded.split()]
+    listing = any(w in folded for w in (
         "quelles", "liste", "entreprises du", "societes du",
         "entreprises dans", "societes dans", "qui sont les",
-    )):
+    )) or (
+        any(t in ("entreprises", "societes") for t in tokens)
+        and any(t in _SECTOR_ADJECTIVES for t in tokens)
+    )
+    if not listing:
         return None
     meta = _get_scraper_meta()
     sectors = {m.get("sector") for m in meta.values() if m.get("sector")}
@@ -1045,6 +1233,14 @@ def answer_stream(
         yield (conv, [])
         return
 
+    # Étape 80 : les définitions (« c'est quoi le BFR ? »)
+    # viennent du glossaire, jamais de la recherche — une
+    # définition ne dépend d'aucun rapport (batterie : 0/4).
+    glossary = definition_answer(question)
+    if glossary is not None:
+        yield glossary
+        return
+
     # Mode tableau d'abord : un état complet demandé nommément est
     # servi depuis PostgreSQL, sans le modèle (voir le point 5).
     eff_company, eff_year, eff_metric = _effective_context(question, company, year, history)
@@ -1055,7 +1251,11 @@ def answer_stream(
     if registry is not None:
         yield registry
         return
-    table = statement_answer(question, eff_company, eff_year)
+    # Étape 80 : un suivi nu (« 2023 », « et lesieur ? »)
+    # reprend le cadre de la dernière question (état, ratio,
+    # dividende…) — voir _followup_question.
+    eff_question = _followup_question(question, history)
+    table = statement_answer(eff_question, eff_company, eff_year)
     if table is not None:
         yield table
         return
@@ -1069,21 +1269,23 @@ def answer_stream(
     # Étape 35 : si un ÉTAT est demandé mais absent de la base
     # (table is None), on ne sert pas un chiffre simple à la
     # place — le guide honnête plus bas répondra.
-    if detect_statement_kind(question) is not None and table is None:
+    if detect_statement_kind(eff_question) is not None and table is None:
         direct = None
     else:
-        direct = ratio_comparison_answer(
-            question, eff_year
+        direct = dividend_answer(
+            eff_question, eff_company, eff_year
+        ) or ratio_comparison_answer(
+            eff_question, eff_year
         ) or interpretation_answer(
-            question, eff_company, eff_year, metric_hint=eff_metric
+            eff_question, eff_company, eff_year, metric_hint=eff_metric
         ) or ratio_answer(
-            question, eff_company, eff_year
+            eff_question, eff_company, eff_year
         ) or bfr_answer(
-            question, eff_company, eff_year
+            eff_question, eff_company, eff_year
         ) or presentation_answer(
-            question, eff_company, eff_year
-        ) or comparison_answer(question, eff_year) or metric_answer(
-            question, eff_company, eff_year, metric_hint=eff_metric
+            eff_question, eff_company, eff_year
+        ) or comparison_answer(eff_question, eff_year) or metric_answer(
+            eff_question, eff_company, eff_year, metric_hint=eff_metric
         )
     if direct is not None:
         yield direct
@@ -1136,6 +1338,14 @@ def answer_stream_tokens(
         yield ("", [])
         return
 
+    # Étape 80 : glossaire, comme dans answer_stream.
+    glossary = definition_answer(question)
+    if glossary is not None:
+        text, sources = glossary
+        yield (text, None)
+        yield ("", sources)
+        return
+
     # Mode tableau d'abord, comme dans answer_stream : le tableau
     # part en un seul morceau, puis les sources ferment le flux.
     eff_company, eff_year, eff_metric = _effective_context(question, company, year, history)
@@ -1146,7 +1356,9 @@ def answer_stream_tokens(
         yield (text, None)
         yield ("", sources)
         return
-    table = statement_answer(question, eff_company, eff_year)
+    # Étape 80 : cadre de suivi, comme dans answer_stream.
+    eff_question = _followup_question(question, history)
+    table = statement_answer(eff_question, eff_company, eff_year)
     if table is not None:
         text, sources = table
         yield (text, None)
@@ -1156,21 +1368,23 @@ def answer_stream_tokens(
     # Réponses directes (Étape 22), comme dans answer_stream.
     # Étape 26 : les ratios d'abord, comme dans answer_stream.
     # Étapes 35/36 : comme dans answer_stream.
-    if detect_statement_kind(question) is not None and table is None:
+    if detect_statement_kind(eff_question) is not None and table is None:
         direct = None
     else:
-        direct = ratio_comparison_answer(
-            question, eff_year
+        direct = dividend_answer(
+            eff_question, eff_company, eff_year
+        ) or ratio_comparison_answer(
+            eff_question, eff_year
         ) or interpretation_answer(
-            question, eff_company, eff_year, metric_hint=eff_metric
+            eff_question, eff_company, eff_year, metric_hint=eff_metric
         ) or ratio_answer(
-            question, eff_company, eff_year
+            eff_question, eff_company, eff_year
         ) or bfr_answer(
-            question, eff_company, eff_year
+            eff_question, eff_company, eff_year
         ) or presentation_answer(
-            question, eff_company, eff_year
-        ) or comparison_answer(question, eff_year) or metric_answer(
-            question, eff_company, eff_year, metric_hint=eff_metric
+            eff_question, eff_company, eff_year
+        ) or comparison_answer(eff_question, eff_year) or metric_answer(
+            eff_question, eff_company, eff_year, metric_hint=eff_metric
         )
     if direct is not None:
         text, sources = direct

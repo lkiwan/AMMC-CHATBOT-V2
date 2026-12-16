@@ -282,6 +282,24 @@ METRIC_ALIASES: dict[str, list[str]] = {
         "augmentation nette de la tresorerie",
         "diminution nette de la tresorerie",
     ],
+    # ── Dividendes (Étape 80) ─────────────────────────────────────
+    # La batterie du 16 décembre : dividende 0/12 — aucun
+    # indicateur dividende n'existait dans le vocabulaire, donc
+    # aucune couche déterministe ne pouvait répondre. Deux
+    # grandeurs distinctes : le dividende PAR ACTION (en MAD,
+    # le chiffre que l'actionnaire lit) et le total versé
+    # (ligne du tableau de flux, souvent négative). L'alias le
+    # plus long gagne : « dividende par action » ne tombe pas
+    # dans le total.
+    "dividend_per_share": [
+        "dividende par action", "dividende unitaire",
+        "dividend per share", "dps",
+    ],
+    "dividends": [
+        "dividendes verses", "dividendes payes", "dividendes distribues",
+        "dividendes", "dividende", "dividends paid", "dividends",
+        "dividend",
+    ],
 }
 
 # Build a reverse lookup: folded_alias → normalized_name
@@ -344,6 +362,8 @@ _CATEGORY_MAP: dict[str, str] = {
     "capex": "cash_flow",
     "free_cash_flow": "cash_flow",
     "net_change_in_cash": "cash_flow",
+    "dividend_per_share": "dividend",
+    "dividends": "dividend",
 }
 
 _STATEMENT_MAP: dict[str, str] = {
@@ -376,6 +396,8 @@ _STATEMENT_MAP: dict[str, str] = {
     "capex": "cash_flow",
     "free_cash_flow": "cash_flow",
     "net_change_in_cash": "cash_flow",
+    "dividend_per_share": "other",
+    "dividends": "cash_flow",
 }
 
 
@@ -474,7 +496,11 @@ def normalize_metric_name(raw_label: str) -> str | None:
     # d'affaires », un %) n'est pas l'indicateur. « Variation
     # de la trésorerie » reste épargnée : seuls « variation
     # du/des » sont gardés.
-    if any(marker in folded for marker in (
+    # Étape 80 : « dividende par action » est SA propre grandeur
+    # (le DPS), pas un sous-périmètre — le garde « par action »
+    # ne s'applique pas aux libellés de dividende.
+    if "dividende" not in folded and "dividend" not in folded and any(
+            marker in folded for marker in (
             "par action", "per share", "par segment",
             "par activite", "par pole", "par secteur",
             "par zone", "par region", "par pays",

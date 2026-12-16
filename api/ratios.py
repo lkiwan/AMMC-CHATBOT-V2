@@ -107,7 +107,36 @@ def _detect_ratio(question: str):
                     return label, nums, dens, fmt
             elif t in folded:
                 return label, nums, dens, fmt
-    return None
+    # Étape 80 : la faute de frappe sur le nom du ratio
+    # (« marge nett cosumar 2024 », batterie du 16 décembre)
+    # ne doit pas renvoyer la question au modèle. Même règle
+    # que les indicateurs (Étape 71) : fenêtres de mots,
+    # seuil 0,82, marge 0,05 sur le deuxième ratio — et
+    # questions seulement, jamais les libellés extraits.
+    import difflib
+
+    words = re.findall(r"[a-z]+", folded)
+    scored = []
+    for triggers, label, nums, dens, fmt in _RATIOS:
+        best = 0.0
+        for t in triggers:
+            if len(t) < 6:
+                continue
+            n = t.count(" ") + 1
+            for i in range(len(words) - n + 1):
+                window = " ".join(words[i:i + n])
+                ratio = difflib.SequenceMatcher(None, t, window).ratio()
+                if ratio > best:
+                    best = ratio
+        if best >= 0.82:
+            scored.append((best, label, nums, dens, fmt))
+    if not scored:
+        return None
+    scored.sort(key=lambda x: -x[0])
+    if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.05:
+        return None
+    _score, label, nums, dens, fmt = scored[0]
+    return label, nums, dens, fmt
 
 
 def _suspect_years(rows: dict) -> set[int]:
@@ -157,7 +186,13 @@ def _ratio_value(db, company, num_candidates, den_candidates, year, fmt="pct"):
         return None
     num_mad = da._to_mad(num.value, num.unit)
     den_mad = da._to_mad(den.value, den.unit)
-    if num_mad is None or den_mad is None or den_mad == 0:
+    # Étape 80 : un dénominateur négatif (CA, PNB, actif,
+    # capitaux propres) est une ligne mal lue, pas une
+    # performance — « marge nette cih 2024 » servait −12,1 %
+    # sur un PNB à −746 650 KMAD. On s'abstient : l'absence
+    # honnête répondra, ou l'arbitrage aura déjà écarté la
+    # ligne négative au profit d'une sœur positive.
+    if num_mad is None or den_mad is None or den_mad <= 0:
         return None
     value = num_mad / den_mad
     # Étape 74 : un ratio en % au-delà de ±1 000 % est un

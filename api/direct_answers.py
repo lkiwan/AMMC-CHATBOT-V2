@@ -395,11 +395,32 @@ def _arbitrate_duplicates(db, company: Company, rows, best):
 _MAX_PLAUSIBLE_MAD = 5e12
 
 
-def _sane_rows(rows):
+# Étape 80 : les grandeurs structurellement positives. Un
+# chiffre d'affaires, un PNB, un total d'actif négatifs sont
+# des erreurs de lecture (ligne de variation, signe de
+# colonne) — cas réel du 16 décembre : « marge nette cih
+# 2024 » = −12,1 % parce qu'une ligne PNB à −746 650 KMAD
+# avait gagné l'arbitrage sur le vrai PNB. La ligne négative
+# perd contre une sœur positive de la même année ; seule,
+# elle reste servie pour l'indicateur lui-même (dire ce qui
+# est stocké), mais les ratios refuseront le dénominateur
+# négatif (api/ratios.py).
+_POSITIVE_METRICS = {
+    "revenue", "net_banking_income", "total_assets",
+    "current_assets", "non_current_assets", "equity",
+    "share_capital", "total_liabilities",
+    "current_liabilities", "non_current_liabilities",
+    "inventory", "receivables",
+}
+
+
+def _sane_rows(rows, metric=None):
     """Écarte les lignes invraisemblables avant tout choix :
-    magnitudes absurdes (nombres collés) et zéros fantômes
+    magnitudes absurdes (nombres collés), zéros fantômes
     (cellule vide extraite comme 0) quand une vraie ligne
-    existe pour la même année."""
+    existe pour la même année, et — pour les grandeurs
+    structurellement positives — les lignes négatives quand
+    une sœur positive existe (Étape 80)."""
     sane = []
     for row in rows:
         mad = _to_mad(row.value, row.unit)
@@ -409,17 +430,27 @@ def _sane_rows(rows):
             continue
         sane.append(row)
     years_with_value = {r.year for r in sane if r.value}
-    return [
+    sane = [
         r for r in sane
         if r.value or r.year not in years_with_value
     ]
+    if metric in _POSITIVE_METRICS:
+        years_positive = {
+            r.year for r in sane if r.value and float(r.value) > 0
+        }
+        sane = [
+            r for r in sane
+            if not (r.value and float(r.value) < 0)
+            or r.year not in years_positive
+        ]
+    return sane
 
 
 def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
     """La meilleure ligne par année pour un indicateur : le
     choix brut (_row_rank), puis l'arbitrage d'échelle de
     l'Étape 51 et le garde anti-doublon de l'Étape 52."""
-    rows = _sane_rows(_metric_rows(db, company, metric))
+    rows = _sane_rows(_metric_rows(db, company, metric), metric)
     best: dict[int, FinancialMetric] = {}
     for row in rows:
         current = best.get(row.year)

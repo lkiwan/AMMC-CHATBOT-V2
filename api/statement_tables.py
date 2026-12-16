@@ -56,6 +56,10 @@ _REQUEST_MARKERS = (
     "tableau", "donne", "donner", "montre", "montrer", "affiche",
     "afficher", "presente", "presenter", "etats de synthese",
     "etat de synthese",
+    # Étape 80 : les verbes de demande en anglais — « Show me
+    # the balance sheet of IAM in 2024 » fabriquait un tableau
+    # du modèle (batterie du 16 décembre).
+    "show", "give", "display", "present",
 )
 
 # Les trois états, dans l'ordre où on les cherche dans la question.
@@ -66,7 +70,8 @@ _STATEMENTS = (
     {
         "kind": "flux",
         "keywords": ("flux de tresorerie", "tableau de flux", "cash flow",
-                     "cashflow", "flux de liquidites"),
+                     "cashflow", "flux de liquidites",
+                     "statement of cash flows"),
         "title": "Tableau de flux de trésorerie",
         "relation": "cash_flow",
         "fields": (
@@ -81,7 +86,8 @@ _STATEMENTS = (
     {
         "kind": "cpc",
         "keywords": ("produits et charges", "compte de resultat",
-                     "compte de produits"),
+                     "compte de produits", "income statement",
+                     "profit and loss", "statement of income"),
         "title": "Compte de produits et charges",
         "relation": "income_statement",
         "fields": (
@@ -101,7 +107,7 @@ _STATEMENTS = (
     },
     {
         "kind": "bilan",
-        "keywords": ("bilan",),
+        "keywords": ("bilan", "balance sheet"),
         "title": "Bilan",
         "relation": "balance_sheet",
         "fields": (
@@ -160,7 +166,40 @@ def detect_statement_kind(question: str) -> dict | None:
     # télégraphique, désigne le tableau de flux.
     if terse and re.search(r"\bflux\b", folded):
         return _STATEMENTS[0]
-    return None
+    # Étape 80 : la faute de frappe sur le nom de l'état
+    # (« bilam cosumar 2024 ») — même tolérance que les
+    # indicateurs (Étape 71), dans la même porte (forme
+    # télégraphique ou marqueur de demande, déjà vérifiée
+    # ci-dessus) pour ne pas voler les questions ordinaires.
+    import difflib
+
+    words = re.findall(r"[a-z]+", folded)
+    scored = []
+    for spec in _STATEMENTS:
+        best = 0.0
+        for kw in spec["keywords"]:
+            if len(kw) < 5:
+                continue
+            n = kw.count(" ") + 1
+            for i in range(len(words) - n + 1):
+                window = " ".join(words[i:i + n])
+                # Mot-clé court (« bilan », 5 lettres) : une
+                # lettre de travers vaut déjà 0,80 — même
+                # première lettre exigée pour ne pas voler un
+                # mot ordinaire.
+                if len(kw) <= 6 and window[:1] != kw[:1]:
+                    continue
+                ratio = difflib.SequenceMatcher(None, kw, window).ratio()
+                if ratio > best:
+                    best = ratio
+        if best >= 0.80:
+            scored.append((best, spec))
+    if not scored:
+        return None
+    scored.sort(key=lambda x: -x[0])
+    if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.05:
+        return None
+    return scored[0][1]
 
 
 def _fmt(value) -> str:
