@@ -352,11 +352,48 @@ def _persist_outcome(report_id, filename, result, exc, force) -> str:
     return "fail"
 
 
+def _load_checkpoint(path: Optional[str]) -> set:
+    """Étape 79 : ids des rapports déjà ré-extraits lors d'une
+    session précédente (un id par ligne). Fichier absent = rien
+    de fait. Les lignes illisibles sont ignorées : au pire un
+    rapport est refait, jamais sauté à tort."""
+    done_ids = set()
+    if not path:
+        return done_ids
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return done_ids
+    lines = text.splitlines()
+    if text and not text.endswith("\n") and lines:
+        # Derniere ligne sans retour a la ligne = ecriture
+        # interrompue (ex. « 104 » tronque en « 10 ») : on
+        # l'ignore, ce rapport sera refait.
+        lines = lines[:-1]
+    for line in lines:
+        line = line.strip()
+        if line.isdigit():
+            done_ids.add(int(line))
+    return done_ids
+
+
+def _record_checkpoint(path: Optional[str], report_id) -> None:
+    """Note un rapport comme fait, APRÈS sa persistance en base :
+    si le PC s'éteint entre les deux, le rapport est simplement
+    refait à la reprise — jamais perdu, jamais sauté."""
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(f"{report_id}\n")
+        fh.flush()
+
+
 def run_extraction(
     force: bool = False,
     company_filter: Optional[str] = None,
     limit: Optional[int] = None,
     workers: int = 1,
+    checkpoint: Optional[str] = None,
 ) -> None:
     if not check_connection():
         logger.error("Cannot connect to PostgreSQL — is docker compose up?")
@@ -383,6 +420,20 @@ def run_extraction(
             q = q.limit(limit)
         reports = [(r.id, r.pdf_path, r.pdf_filename) for r in q.all()]
 
+    # Étape 79 : reprise après interruption. Sans checkpoint,
+    # un arrêt (PC éteint, Ctrl+C) perdait tout : --force refait
+    # les 468 depuis zéro, et sans --force les rapports pas
+    # encore refaits sont « completed » (ancienne extraction)
+    # donc sautés avec leurs anciennes erreurs. Le checkpoint
+    # distingue « refait par le nouvel moteur » du reste.
+    already_done = _load_checkpoint(checkpoint)
+    if already_done:
+        before = len(reports)
+        reports = [r for r in reports if r[0] not in already_done]
+        logger.info(
+            "Checkpoint %s : %d rapports deja refaits, sautes",
+            checkpoint, before - len(reports))
+
     logger.info("Reports to process: %d", len(reports))
 
     job_started = datetime.now(timezone.utc)
@@ -407,7 +458,8 @@ def run_extraction(
         # indépendant par rapport).
         from concurrent.futures import (
             ProcessPoolExecutor, as_completed)
-        with ProcessPoolExecutor(max_workers=workers) as pool:
+        pool = ProcessPoolExecutor(max_workers=workers)
+        try:
             futures = {
                 pool.submit(_extract_one, str(pdf_path)):
                     (report_id, pdf_path.name)
@@ -425,6 +477,19 @@ def run_extraction(
                     outcome = _persist_outcome(
                         report_id, filename, None, exc, force)
                 counts[outcome] += 1
+                if outcome in ("ok", "ocr"):
+                    _record_checkpoint(checkpoint, report_id)
+        except KeyboardInterrupt:
+            # Sans ceci, le « with » du pool attendait la fin des
+            # 468 taches en file : Ctrl+C ne stoppait rien.
+            pool.shutdown(wait=False, cancel_futures=True)
+            logger.warning(
+                "Interrompu apres %d/%d rapports. Relancer la "
+                "meme commande pour reprendre (checkpoint).",
+                done, len(todo))
+            raise
+        else:
+            pool.shutdown(wait=True)
     else:
         for report_id, pdf_path in todo:
             done += 1
@@ -438,6 +503,8 @@ def run_extraction(
                 outcome = _persist_outcome(
                     report_id, pdf_path.name, None, exc, force)
             counts[outcome] += 1
+            if outcome in ("ok", "ocr"):
+                _record_checkpoint(checkpoint, report_id)
 
     n_ok, n_ocr, n_fail = counts["ok"], counts["ocr"], counts["fail"]
 
@@ -459,9 +526,14 @@ def main() -> None:
                         help="Process at most N reports")
     parser.add_argument("--workers", type=int, metavar="N", default=1,
                         help="Parallel extraction processes")
+    parser.add_argument("--checkpoint", metavar="PATH", default=None,
+                        help="File recording finished report ids; "
+                             "rerunning the same command resumes "
+                             "where it stopped")
     args = parser.parse_args()
     run_extraction(force=args.force, company_filter=args.company,
-                   limit=args.limit, workers=args.workers)
+                   limit=args.limit, workers=args.workers,
+                   checkpoint=args.checkpoint)
 
 
 if __name__ == "__main__":
