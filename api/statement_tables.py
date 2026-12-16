@@ -249,6 +249,48 @@ def _render_report(spec: dict, company: Company, report: Report,
     return text, sources[0]
 
 
+def _statement_absent(spec, company, reports, wanted, db):
+    """Étape 71 (suite, prouvée en direct) : l'état demandé
+    n'est pas servable depuis la base structurée — absence
+    honnête et déterministe, jamais le refus du modèle sur des
+    extraits (cas réel : « bilan iam 2025 » recevait un refus
+    citant quatre pages, alors que la détection avait bien
+    reconnu la demande). Les années disponibles sont nommées."""
+    available = sorted(
+        r.year for r in reports if _render_report(spec, company, r, db)
+    )
+    title = spec["title"]
+    if wanted is not None:
+        head = (
+            f"**{title} — {company.name} ({wanted}) : non "
+            f"disponible dans la base structurée.**"
+        )
+        body = (
+            f"Le {title.lower()} {wanted} de {company.name} n'a "
+            f"pas pu être extrait en tableau structuré."
+        )
+    else:
+        head = (
+            f"**{title} — {company.name} : non disponible dans "
+            f"la base structurée.**"
+        )
+        body = (
+            f"Aucun {title.lower()} de {company.name} n'a pu être "
+            f"extrait en tableau structuré."
+        )
+    if available:
+        body += (
+            f" Années disponibles : "
+            f"{', '.join(str(y) for y in available)}."
+        )
+    body += (
+        " Demandez par exemple un indicateur précis (chiffre "
+        "d'affaires, résultat net…), ou le même état pour une "
+        "année disponible."
+    )
+    return f"{head}\n\n{body}", []
+
+
 def _build_answer(spec: dict, company_normalized: str,
                   wanted: int | None) -> tuple[str, list[dict]] | None:
     db = SessionLocal()
@@ -271,7 +313,7 @@ def _build_answer(spec: dict, company_normalized: str,
                 block = _render_report(spec, company, report, db)
                 if block is not None:
                     return block[0], [block[1]]
-            return None
+            return _statement_absent(spec, company, reports, wanted, db)
         # « Tous » (aucune année) : un tableau PAR année, de la
         # plus ancienne à la plus récente — la réponse contient
         # toutes les années, comme demandé par le filtre.
@@ -283,7 +325,7 @@ def _build_answer(spec: dict, company_normalized: str,
                 blocks.append(block[0])
                 sources.append(block[1])
         if not blocks:
-            return None
+            return _statement_absent(spec, company, reports, None, db)
         return "\n\n".join(blocks), sources
     finally:
         db.close()

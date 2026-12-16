@@ -115,17 +115,28 @@ class TestStatementAnswer:
         ) is None
 
     def test_missing_statement_falls_through(self, fake_db):
-        # COSUMAR n'a pas de bilan dans la mini-base.
-        assert st.statement_answer(
+        # COSUMAR n'a pas de bilan dans la mini-base. Étape 71 :
+        # absence honnête et déterministe (avant : None, et la
+        # question tombait dans le refus du modèle).
+        result = st.statement_answer(
             "Montre-moi le tableau du bilan de COSUMAR en 2021", "cosumar", "2021"
-        ) is None
+        )
+        assert result is not None
+        text, sources = result
+        assert "non disponible dans la base structurée" in text
+        assert sources == []
 
     def test_partial_statement_is_not_served(self, fake_db):
-        # 2024 n'a qu'une ligne (CAPEX) : pas un tableau.
-        assert st.statement_answer(
+        # 2024 n'a qu'une ligne (CAPEX) : pas un tableau. Étape
+        # 71 : l'absence nomme les années disponibles (2021).
+        result = st.statement_answer(
             "Donne-moi le tableau de flux de trésorerie de COSUMAR en 2024",
             "cosumar", "2024",
-        ) is None
+        )
+        assert result is not None
+        text, _ = result
+        assert "non disponible" in text
+        assert "2021" in text
 
     def test_no_year_skips_partial_and_serves_latest_full(self, fake_db):
         # Sans année : 2024 (partiel) est sauté, 2021 (complet) servi.
