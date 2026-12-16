@@ -209,6 +209,9 @@ def _metric_rows(db, company: Company, metric: str):
             FinancialMetric.normalized_metric_name == metric,
             FinancialMetric.value.isnot(None),
             FinancialMetric.confidence >= _MIN_CONFIDENCE,
+            # Étape 82 : une ligne en quarantaine (état qui ne
+            # boucle pas) n'est JAMAIS servie en déterministe.
+            FinancialMetric.quarantined.is_(False),
         )
         .all()
     )
@@ -432,13 +435,9 @@ _MAX_PLAUSIBLE_MAD = 5e12
 # elle reste servie pour l'indicateur lui-même (dire ce qui
 # est stocké), mais les ratios refuseront le dénominateur
 # négatif (api/ratios.py).
-_POSITIVE_METRICS = {
-    "revenue", "net_banking_income", "total_assets",
-    "current_assets", "non_current_assets", "equity",
-    "share_capital", "total_liabilities",
-    "current_liabilities", "non_current_liabilities",
-    "inventory", "receivables",
-}
+# Étape 82 : l'ensemble vit dans le registre (une vérité) ;
+# le serving le relit tel quel.
+from extraction.registry import STRUCTURALLY_POSITIVE as _POSITIVE_METRICS
 
 
 def _sane_rows(rows, metric=None):
@@ -507,6 +506,7 @@ def _source_for(db, company: Company, row: FinancialMetric) -> dict:
         "year": str(row.year),
         "url": _pdf_url(stem),
     }
+
 
 
 def _label_for(normalized: str, fallback: str) -> str:
@@ -717,6 +717,25 @@ def _build(
                 # (résultat net hérité, 2022) restait sans réponse
                 # alors que 2021 existe.
                 if not best:
+                    # Étape 82 : un champ du gabarit reconnu mais
+                    # sans aucune donnée = absence honnête
+                    # déterministe, jamais un refus du modèle.
+                    from extraction.registry import FIELDS
+
+                    field = FIELDS.get(metric)
+                    if field is not None and field.frameworks:
+                        return (
+                            f"**{field.label_fr} — {company.name} "
+                            f"({wanted}) : pas de donnée "
+                            f"structurée.**\n\n"
+                            f"Ce champ du gabarit banque n'a pas "
+                            f"encore été extrait pour "
+                            f"{company.name} (aucune année en "
+                            f"base). Le chiffre peut exister dans "
+                            f"le rapport annuel — il n'est pas "
+                            f"encore dans la base structurée.",
+                            [],
+                        )
                     return None
                 nearest = min(best, key=lambda y: (abs(y - wanted), y))
                 row = best[nearest]

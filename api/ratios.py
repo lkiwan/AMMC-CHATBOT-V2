@@ -82,6 +82,53 @@ _RATIOS = (
         ("total_assets",),
         "pct",
     ),
+    # ── Ratios bancaires (Étape 82, gabarit banque) ──────
+    # Le 6e élément optionnel = numérateur SOMME de champs
+    # (coefficient d'exploitation : charges + dotations).
+    (
+        ("coefficient d'exploitation", "coef exploitation",
+         "coefficient exploitation", "cost to income"),
+        "Coefficient d'exploitation ((charges générales + "
+        "dotations) ÷ PNB)",
+        ("general_operating_expenses",),
+        ("net_banking_income",),
+        "pct",
+        ("general_operating_expenses", "depreciation_amortization"),
+    ),
+    (
+        ("cout du risque / pnb", "cout du risque sur pnb",
+         "cout du risque en pourcentage du pnb"),
+        "Coût du risque / PNB",
+        ("cost_of_risk",),
+        ("net_banking_income",),
+        "pct",
+    ),
+    (
+        ("cout du risque en points de base",
+         "cout du risque en pb", "cout du risque sur credits",
+         "cout du risque / credits"),
+        "Coût du risque (points de base des crédits)",
+        ("cost_of_risk",),
+        ("customer_loans",),
+        "bp",
+    ),
+    (
+        ("credits depots", "credits sur depots",
+         "ratio credits depots", "loan to deposit",
+         "credits / depots"),
+        "Crédits / dépôts",
+        ("customer_loans",),
+        ("customer_deposits",),
+        "pct",
+    ),
+    (
+        ("depots sur total passif", "depots / total passif",
+         "part des depots dans le passif"),
+        "Dépôts / total du passif",
+        ("customer_deposits",),
+        ("total_liabilities",),
+        "pct",
+    ),
     (
         ("endettement", "levier", "debt to equity", "gearing"),
         "Levier d'endettement (total du passif ÷ capitaux propres)",
@@ -100,13 +147,15 @@ def _detect_ratio(question: str):
     import re
 
     folded = da._fold(question)
-    for triggers, label, nums, dens, fmt in _RATIOS:
+    for entry in _RATIOS:
+        triggers, label, nums, dens, fmt = entry[:5]
+        num_sum = entry[5] if len(entry) > 5 else ()
         for t in triggers:
             if len(t) <= 3:
                 if re.search(rf"(?:^| ){re.escape(t)}(?: |$)", folded):
-                    return label, nums, dens, fmt
+                    return label, nums, dens, fmt, num_sum
             elif t in folded:
-                return label, nums, dens, fmt
+                return label, nums, dens, fmt, num_sum
     # Étape 80 : la faute de frappe sur le nom du ratio
     # (« marge nett cosumar 2024 », batterie du 16 décembre)
     # ne doit pas renvoyer la question au modèle. Même règle
@@ -117,7 +166,9 @@ def _detect_ratio(question: str):
 
     words = re.findall(r"[a-z]+", folded)
     scored = []
-    for triggers, label, nums, dens, fmt in _RATIOS:
+    for entry in _RATIOS:
+        triggers, label, nums, dens, fmt = entry[:5]
+        num_sum = entry[5] if len(entry) > 5 else ()
         best = 0.0
         for t in triggers:
             if len(t) < 6:
@@ -129,14 +180,14 @@ def _detect_ratio(question: str):
                 if ratio > best:
                     best = ratio
         if best >= 0.82:
-            scored.append((best, label, nums, dens, fmt))
+            scored.append((best, label, nums, dens, fmt, num_sum))
     if not scored:
         return None
     scored.sort(key=lambda x: -x[0])
     if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.05:
         return None
-    _score, label, nums, dens, fmt = scored[0]
-    return label, nums, dens, fmt
+    _score, label, nums, dens, fmt, num_sum = scored[0]
+    return label, nums, dens, fmt, num_sum
 
 
 def _suspect_years(rows: dict) -> set[int]:
@@ -174,18 +225,41 @@ def _operand_rows(db, company, candidates):
     return None, {}
 
 
-def _ratio_value(db, company, num_candidates, den_candidates, year, fmt="pct"):
+def _ratio_value(db, company, num_candidates, den_candidates, year,
+                 fmt="pct", num_sum=()):
     """(valeur, ligne numérateur, ligne dénominateur) pour une
     année, ou None si un ingrédient manque ou si son échelle est
     inconnue (conversion impossible -> on s'abstient)."""
-    _nm, num_rows = _operand_rows(db, company, num_candidates)
     _dm, den_rows = _operand_rows(db, company, den_candidates)
-    num = num_rows.get(year)
     den = den_rows.get(year)
-    if num is None or den is None:
+    if den is None:
         return None
-    num_mad = da.row_mad(num)
     den_mad = da.row_mad(den)
+    if num_sum:
+        # Numérateur somme (coefficient d'exploitation) : le
+        # premier champ est requis, les suivants comptent 0
+        # s'ils manquent — le détail affiché le dit.
+        parts = []
+        num_mad = 0.0
+        for i, metric in enumerate(num_sum):
+            row = da._best_rows(db, company, metric).get(year)
+            mad = da.row_mad(row) if row is not None else None
+            if mad is None:
+                if i == 0:
+                    return None
+                continue
+            parts.append((metric, row, mad))
+            num_mad += abs(mad)
+        num = parts[0][1]
+        num._sum_detail = " + ".join(
+            f"{da._fmt(row.value)}" for _m, row, _mad in parts)
+        num._sum_unit = num.unit
+    else:
+        _nm, num_rows = _operand_rows(db, company, num_candidates)
+        num = num_rows.get(year)
+        if num is None:
+            return None
+        num_mad = da.row_mad(num)
     # Étape 80 : un dénominateur négatif (CA, PNB, actif,
     # capitaux propres) est une ligne mal lue, pas une
     # performance — « marge nette cih 2024 » servait −12,1 %
@@ -195,6 +269,8 @@ def _ratio_value(db, company, num_candidates, den_candidates, year, fmt="pct"):
     if num_mad is None or den_mad is None or den_mad <= 0:
         return None
     value = num_mad / den_mad
+    if fmt == "bp":
+        value = value * 10_000  # points de base
     # Étape 74 : un ratio en % au-delà de ±1 000 % est un
     # ingrédient empoisonné (nombre collé, unité fausse), pas
     # une performance — on s'abstient, l'absence honnête
@@ -206,6 +282,8 @@ def _ratio_value(db, company, num_candidates, den_candidates, year, fmt="pct"):
 
 
 def _fmt_ratio(value: float, fmt: str) -> str:
+    if fmt == "bp":
+        return f"{da._fmt(round(value, 1))} pb"
     if fmt == "pct":
         return f"{da._fmt(round(value * 100, 2))} %"
     return f"{da._fmt(round(value, 2))}×"
@@ -214,6 +292,9 @@ def _fmt_ratio(value: float, fmt: str) -> str:
 def _detail(num, den) -> str:
     """La formule montrée : « 840,7 ÷ 9 112,5 millions de MAD »."""
     unit = da._UNIT_LABELS.get(num.unit, num.unit)
+    sum_detail = getattr(num, "_sum_detail", None)
+    if sum_detail:
+        return f"({sum_detail}) ÷ {da._fmt(den.value)} {unit}"
     return f"{da._fmt(num.value)} ÷ {da._fmt(den.value)} {unit}"
 
 
@@ -252,16 +333,235 @@ def _ratio_absent(label, company, wanted, years):
     return f"{head}\n\n{body}", []
 
 
+# ── BPA et payout (Étape 82, Phase 2) ─────────────────────────
+
+def _detect_bpa_payout(question: str) -> str | None:
+    import re
+
+    folded = da._fold(question)
+    if any(t in folded for t in (
+            "taux de distribution", "payout",
+            "part du benefice distribue")):
+        return "payout"
+    if (re.search(r"\bbpa\b", folded)
+            or "benefice par action" in folded
+            or "resultat par action" in folded
+            or "earnings per share" in folded):
+        return "bpa"
+    return None
+
+
+def _shares_for(db, company, year):
+    from db.models import SharesOutstanding
+
+    try:
+        return (
+            db.query(SharesOutstanding)
+            .filter_by(company_id=company.id, year=year)
+            .first()
+        )
+    except Exception:
+        db.rollback()
+        return None
+
+
+def _bpa_value(db, company, year):
+    """(BPA en MAD, détail, sources) ou None : RNPG ÷ actions
+    (moyenne pondérée d'abord, sinon fin d'exercice moins
+    autodétenues) ; à défaut, le BPA imprimé sous le CPC."""
+    rnpg = da._best_rows(
+        db, company, "net_income_group_share").get(year)
+    if rnpg is None:
+        rnpg = da._best_rows(db, company, "net_income").get(year)
+    shares_row = _shares_for(db, company, year)
+    if rnpg is not None and shares_row is not None:
+        rnpg_mad = da.row_mad(rnpg)
+        count = shares_row.shares_weighted_avg
+        count_label = "actions (moyenne pondérée)"
+        if not count and shares_row.shares_end:
+            count = shares_row.shares_end - (
+                shares_row.treasury_shares or 0)
+            count_label = "actions en circulation"
+        if rnpg_mad is not None and count:
+            detail = (
+                f"{da._fmt(rnpg.value)} "
+                f"{da._UNIT_LABELS.get(rnpg.unit, rnpg.unit or '')} "
+                f"÷ {da._fmt(count)} {count_label}"
+            )
+            return rnpg_mad / count, detail, [
+                da._source_for(db, company, rnpg)]
+    printed = da._best_rows(
+        db, company, "earnings_per_share").get(year)
+    if printed is not None:
+        mad = da.row_mad(printed)
+        if mad is not None:
+            return mad, "BPA imprimé sous le compte de résultat", [
+                da._source_for(db, company, printed)]
+    return None
+
+
+def _payout_value(db, company, year):
+    """(payout, détail, sources) ou None : dividende total de
+    l'exercice ÷ RNPG du même exercice (événement dividende
+    d'abord, ligne de flux versée en N+1 en secours), sinon
+    DPS ÷ BPA."""
+    from db.models import DividendEvent
+
+    rnpg = da._best_rows(
+        db, company, "net_income_group_share").get(year)
+    if rnpg is None:
+        rnpg = da._best_rows(db, company, "net_income").get(year)
+    rnpg_mad = da.row_mad(rnpg) if rnpg is not None else None
+    total = None
+    detail = None
+    sources = []
+    try:
+        events = (
+            db.query(DividendEvent)
+            .filter_by(company_id=company.id, fiscal_year=year)
+            .all()
+        )
+    except Exception:
+        db.rollback()
+        events = []
+    for event in sorted(events, key=lambda e: -(e.confidence or 0)):
+        if event.total_mad:
+            total = float(event.total_mad)
+            detail = (
+                f"dividende total de l'exercice {year} ÷ "
+                f"résultat net part du groupe {year}")
+            break
+    if total is None:
+        # Ligne de flux : versé en N+1 = exercice N.
+        row = da._best_rows(db, company, "dividends").get(year + 1)
+        if row is not None:
+            mad = da.row_mad(row)
+            if mad is not None:
+                total = abs(mad)
+                detail = (
+                    f"dividendes versés en {year + 1} (exercice "
+                    f"{year}) ÷ résultat net part du groupe {year}")
+                sources = [da._source_for(db, company, row)]
+    if total is not None and rnpg_mad:
+        if rnpg is not None:
+            src = da._source_for(db, company, rnpg)
+            if src not in sources:
+                sources.append(src)
+        return total / rnpg_mad, detail, sources
+    # Secours : DPS ÷ BPA.
+    dps = None
+    for event in events:
+        if event.dps_mad:
+            dps = float(event.dps_mad)
+            break
+    if dps is None:
+        row = da._best_rows(
+            db, company, "dividend_per_share").get(year)
+        if row is not None:
+            dps = da.row_mad(row)
+    bpa = _bpa_value(db, company, year)
+    if dps and bpa and bpa[0]:
+        return dps / bpa[0], (
+            f"dividende par action {year} ÷ BPA {year}"), bpa[2]
+    return None
+
+
+def _bpa_payout_answer(question, company_normalized, year=None):
+    kind = _detect_bpa_payout(question)
+    if kind is None:
+        return None
+    if len(da._companies_in_question(question)) >= 2:
+        return None
+    label = ("BPA (bénéfice par action)" if kind == "bpa"
+             else "Taux de distribution (payout)")
+    wanted = da._wanted_year(year)
+    try:
+        db = da.SessionLocal()
+        try:
+            company = (
+                db.query(da.Company)
+                .filter(da.Company.normalized_name
+                        == company_normalized)
+                .first()
+            )
+            if company is None:
+                return None
+            fn = _bpa_value if kind == "bpa" else _payout_value
+            if wanted is not None:
+                got = fn(db, company, wanted)
+                if got is None:
+                    computable = [
+                        y for y in range(2015, 2031)
+                        if fn(db, company, y)
+                    ]
+                    return _ratio_absent(
+                        label, company, wanted, computable)
+                value, detail, sources = got
+                shown = (
+                    f"{value:,.2f} MAD par action"
+                    .replace(",", " ").replace(".", ",")
+                    if kind == "bpa" else _fmt_ratio(value, "pct"))
+                text = (
+                    f"**{label} — {company.name} ({wanted}) : "
+                    f"{shown}**\n\n"
+                    f"Calcul du programme : {detail}. Chiffres "
+                    f"extraits des rapports annuels — base "
+                    f"structurée, le modèle n'a rien calculé."
+                )
+                return text, sources
+            lines = [
+                f"### {label} — {company.name} (toutes les années)",
+                "", "| Année | Valeur | Calcul |",
+                "| --- | --- | --- |",
+            ]
+            sources = []
+            used = 0
+            for y in range(2015, 2031):
+                got = fn(db, company, y)
+                if got is None:
+                    continue
+                value, detail, srcs = got
+                shown = (
+                    f"{value:,.2f} MAD"
+                    .replace(",", " ").replace(".", ",")
+                    if kind == "bpa" else _fmt_ratio(value, "pct"))
+                lines.append(f"| {y} | {shown} | {detail} |")
+                for src in srcs:
+                    if src not in sources:
+                        sources.append(src)
+                used += 1
+            if not used:
+                return _ratio_absent(label, company, None, [])
+            lines += [
+                "",
+                "Calculé par le programme à partir des chiffres "
+                "extraits des rapports annuels.",
+            ]
+            return "\n".join(lines), sources
+        finally:
+            db.close()
+    except Exception as exc:
+        print(f"[bpa/payout] indisponible "
+              f"({type(exc).__name__}: {exc})")
+        return None
+
+
 def ratio_answer(question, company_normalized, year=None):
     """Le point d'entrée, appelé par api/chat.py après le mode
     tableau et avant les réponses directes simples. Rend
     (texte, sources) ou None (le chat continue)."""
     if not company_normalized:
         return None
+    # Étape 82 (Phase 2) : BPA et payout — dénominateurs hors
+    # financial_metrics (nombre d'actions, événements
+    # dividende), calculés par le programme comme les autres.
+    special = _bpa_payout_answer(question, company_normalized, year)
+    if special is not None:
+        return special
     detected = _detect_ratio(question)
     if detected is None:
         return None
-    label, num_candidates, den_candidates, fmt = detected
+    label, num_candidates, den_candidates, fmt, num_sum = detected
     if len(da._companies_in_question(question)) >= 2:
         return None  # comparaison de ratios : pas en v1
     wanted = da._wanted_year(year)
@@ -289,7 +589,8 @@ def ratio_answer(question, company_normalized, year=None):
                 got = None
                 if wanted not in suspects:
                     got = _ratio_value(
-                        db, company, num_candidates, den_candidates, wanted, fmt
+                        db, company, num_candidates, den_candidates,
+                        wanted, fmt, num_sum
                     )
                 if got is None:
                     computable = [
@@ -297,7 +598,7 @@ def ratio_answer(question, company_normalized, year=None):
                         if y not in suspects
                         and _ratio_value(
                             db, company, num_candidates,
-                            den_candidates, y, fmt,
+                            den_candidates, y, fmt, num_sum,
                         )
                     ]
                     return _ratio_absent(label, company, wanted, computable)
@@ -331,7 +632,8 @@ def ratio_answer(question, company_normalized, year=None):
                     skipped.append(y)
                     continue
                 got = _ratio_value(
-                    db, company, num_candidates, den_candidates, y, fmt
+                    db, company, num_candidates, den_candidates, y,
+                    fmt, num_sum
                 )
                 if got is None:
                     continue
@@ -382,7 +684,7 @@ def ratio_comparison_answer(question, year=None):
     detected = _detect_ratio(question)
     if detected is None:
         return None
-    label, num_candidates, den_candidates, fmt = detected
+    label, num_candidates, den_candidates, fmt, num_sum = detected
     names = da._companies_in_question(question)
     if len(names) != 2:
         return None
@@ -410,7 +712,7 @@ def ratio_comparison_answer(question, year=None):
                     sides.append((company.name, None, None, None))
                     continue
                 got = _ratio_value(db, company, num_candidates,
-                                   den_candidates, y, fmt)
+                                   den_candidates, y, fmt, num_sum)
                 if got is None:
                     sides.append((company.name, None, None, None))
                     continue
@@ -438,7 +740,9 @@ def ratio_comparison_answer(question, year=None):
             if len(ok) == 2 and ok[0][1] == ok[1][1]:
                 a, b = ok
                 gap = a[2] - b[2]
-                if fmt == "pct":
+                if fmt == "bp":
+                    gap_txt = f"{da._fmt(round(abs(gap), 1))} pb"
+                elif fmt == "pct":
                     gap_txt = f"{da._fmt(round(abs(gap) * 100, 2))} points"
                 else:
                     gap_txt = f"{da._fmt(round(abs(gap), 2))}×"

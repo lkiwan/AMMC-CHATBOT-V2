@@ -35,8 +35,38 @@ from typing import Optional
 
 from .normalizer import detect_unit, parse_value_with_unit, ParsedValue
 from .vocabulary import (
-    detect_statement_type, normalize_metric_name, classify_metric
+    BANK_EXPENSE_FIELDS, _fold, detect_statement_type,
+    normalize_metric_name, classify_metric,
 )
+
+# Étape 82 : lignes [dont] « Part du Groupe / des
+# minoritaires » — le parent est le dernier total vu dans la
+# séquence (réserves consolidées, OCI, ou résultat net).
+_DONT_PARENT_MAP = {
+    ("consolidated_reserves", "part du groupe"):
+        "consolidated_reserves_group",
+    ("consolidated_reserves", "part des minoritaires"):
+        "consolidated_reserves_minority",
+    ("oci_equity", "part du groupe"): "oci_group",
+    ("oci_equity", "part des minoritaires"): "oci_minority",
+    ("net_income", "part du groupe"): "net_income_group_share",
+    ("net_income", "part des minoritaires"):
+        "minority_interests",
+}
+_DONT_PARENTS = ("consolidated_reserves", "oci_equity", "net_income")
+
+
+def remap_dont_line(label: str, last_parent: str | None,
+                    normalized: str | None) -> tuple[str | None, str | None]:
+    """Tranche une ligne [dont] selon le dernier total vu.
+    Rend (champ, parent_field). Hors ligne [dont] : (normalized,
+    None)."""
+    folded = _fold(label)
+    if folded in ("part du groupe", "part des minoritaires"):
+        parent = last_parent or "net_income"
+        mapped = _DONT_PARENT_MAP.get((parent, folded), normalized)
+        return mapped, parent
+    return normalized, None
 
 
 @dataclass
@@ -51,6 +81,7 @@ class MetricCell:
     page: int
     col_index: int
     row_index: int
+    parent_field: str | None = None
 
 
 @dataclass
@@ -140,13 +171,17 @@ def analyze_table(
     rows: list[list[str | None]],
     page: int,
     context_unit: str | None = None,
+    allowed_fields=None,
 ) -> TableAnalysisResult:
     """Analyse un tableau et en extrait les indicateurs.
 
     rows : la grille de textes rendue par pdfplumber.
     page : le numéro de la page du rapport (pour la traçabilité).
     context_unit : l'unité déjà détectée autour du tableau, si on
-    en a une (titre de page ou de section)."""
+    en a une (titre de page ou de section).
+    allowed_fields : Étape 82 — champs du gabarit en cours
+    (section banque). L'appariement est contraint à ces
+    champs ; sans lui, appariement global inchangé."""
     if not rows or len(rows) < _MIN_ROWS_FOR_FINANCIAL:
         return TableAnalysisResult(statement_type=None, unit=None, multiplier=1.0)
 
@@ -250,6 +285,7 @@ def analyze_table(
     metrics: list[MetricCell] = []
     data_rows = rows[header_row_idx + 1:] if header_row_idx >= 0 else rows
 
+    last_parent: str | None = None
     for row_i, row in enumerate(data_rows):
         if not row:
             continue
@@ -268,9 +304,14 @@ def analyze_table(
         if not label or len(label) < 2:
             continue
 
-        norm_name = normalize_metric_name(label)
+        norm_name = normalize_metric_name(
+            label, allowed=allowed_fields)
         if norm_name is None:
             continue
+        norm_name, parent_field = remap_dont_line(
+            label, last_parent, norm_name)
+        if norm_name in _DONT_PARENTS:
+            last_parent = norm_name
 
         cat, stmt = classify_metric(norm_name)
         if stmt_type and stmt != stmt_type and stmt not in ("other",):
@@ -287,6 +328,10 @@ def analyze_table(
             pv = parse_value_with_unit(raw_val, context_unit=table_unit)
             if pv.value is None:
                 continue
+            # Étape 82 : charges bancaires imprimées en négatif
+            # -> magnitude positive stockée (voir vocabulary).
+            if norm_name in BANK_EXPENSE_FIELDS and pv.value < 0:
+                pv.value = abs(pv.value)
 
             # Override unit/multiplier from table context
             if pv.unit is None and table_unit:
@@ -306,6 +351,7 @@ def analyze_table(
                 page=page,
                 col_index=col_i,
                 row_index=header_row_idx + 1 + row_i,
+                parent_field=parent_field,
             ))
 
     # Confidence: based on how many metrics found and whether years were detected

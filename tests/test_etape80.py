@@ -117,8 +117,10 @@ def db80(monkeypatch):
 def test_dividend_vocabulary():
     assert normalize_metric_name("Dividende par action") == "dividend_per_share"
     assert normalize_metric_name("Dividendes versés") == "dividends"
-    # Le garde « par action » protège toujours le BPA.
-    assert normalize_metric_name("Résultat net par action") is None
+    # Étape 82 : le BPA imprimé est sa propre grandeur —
+    # il mappe earnings_per_share, jamais le résultat net.
+    assert normalize_metric_name(
+        "Résultat net par action") == "earnings_per_share"
 
 
 def test_dividend_detection_typos_and_dps():

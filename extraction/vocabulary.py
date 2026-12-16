@@ -329,11 +329,250 @@ METRIC_ALIASES: dict[str, list[str]] = {
     ],
 }
 
+
+# ── Gabarit banque IFRS (Étape 82, Phase 1) ───────────────────
+# Ces alias ne sont PAS dans METRIC_ALIASES : un libellé
+# bancaire (« provisions », « dettes envers la clientèle »)
+# n'a de sens que dans une section d'états bancaires. Hors
+# banque, l'appariement global reste inchangé (non-régression) ;
+# dans une section banque, l'appariement est CONTRAINT au
+# gabarit (normalize_metric_name(label, allowed=...)) — c'est
+# ce qui tue les homonymes : « provisions » banque ≠ provisions
+# techniques assurance ≠ provisions PCG, et une banque n'a pas
+# de « chiffre d'affaires » (c'est le PNB).
+BANK_METRIC_ALIASES: dict[str, list[str]] = {
+    # Bilan — actif
+    "cash_central_banks": [
+        "caisse banques centrales tresor public service des cheques postaux",
+        "caisse et banques centrales", "caisse banques centrales",
+    ],
+    "financial_assets_fvtpl": [
+        "actifs financiers a la juste valeur par resultat",
+    ],
+    "financial_assets_fvtpl_trading": [
+        "actifs financiers detenus a des fins de transaction",
+        "detenus a des fins de transaction",
+    ],
+    "financial_assets_fvtpl_option": [
+        "actifs financiers a la juste valeur par resultat sur option",
+        "designes a la juste valeur par resultat",
+        "a la juste valeur par resultat sur option",
+    ],
+    "hedging_derivatives_assets": [
+        "instruments derives de couverture actif",
+        "derives de couverture actif",
+    ],
+    "financial_assets_fvoci": [
+        "actifs financiers a la juste valeur par capitaux propres",
+        "actifs financiers disponibles a la vente",
+    ],
+    "interbank_loans": [
+        "prets et creances sur les etablissements de credit",
+        "creances sur les etablissements de credit et assimiles",
+        "creances sur les etablissements de credit",
+    ],
+    "customer_loans": [
+        "prets et creances sur la clientele",
+        "credits et creances sur la clientele",
+        "creances sur la clientele",
+    ],
+    "financial_assets_amortized_cost": [
+        "actifs financiers au cout amorti",
+        "actifs financiers detenus jusqu a l echeance",
+    ],
+    "hedging_revaluation_assets": [
+        "ecart de reevaluation des portefeuilles couverts en taux",
+    ],
+    "current_tax_assets": ["actifs d impot courant", "actif d impot courant"],
+    "deferred_tax_assets": ["actifs d impot differe", "actif d impot differe"],
+    "accruals_other_assets": [
+        "comptes de regularisation et actifs divers",
+        "comptes de regularisation et autres actifs",
+    ],
+    "held_for_sale_assets": [
+        "actifs non courants destines a etre cedes",
+    ],
+    "equity_method_investments": [
+        "participations dans les entreprises mises en equivalence",
+        "participations mises en equivalence",
+    ],
+    "investment_property": ["immeubles de placement"],
+    "tangible_fixed_assets": ["immobilisations corporelles"],
+    "intangible_fixed_assets": ["immobilisations incorporelles"],
+    "goodwill": ["ecarts d acquisition", "ecart d acquisition", "goodwill"],
+    # Bilan — passif
+    "central_bank_liabilities": [
+        "banques centrales tresor public service des cheques postaux",
+    ],
+    "financial_liabilities_fvtpl": [
+        "passifs financiers a la juste valeur par resultat",
+    ],
+    "financial_liabilities_fvtpl_trading": [
+        "passifs financiers detenus a des fins de transaction",
+    ],
+    "financial_liabilities_fvtpl_option": [
+        "passifs financiers a la juste valeur par resultat sur option",
+    ],
+    "hedging_derivatives_liabilities": [
+        "instruments derives de couverture passif",
+        "derives de couverture passif",
+    ],
+    "interbank_debt": [
+        "dettes envers les etablissements de credit et assimiles",
+        "dettes envers les etablissements de credit",
+    ],
+    "customer_deposits": [
+        "dettes envers la clientele", "depots de la clientele",
+        "depots clients",
+    ],
+    "debt_securities_issued": [
+        "titres de creance emis", "certificats de depot",
+    ],
+    "hedging_revaluation_liabilities": [
+        "ecart de reevaluation passif des portefeuilles couverts en taux",
+    ],
+    "current_tax_liabilities": [
+        "passifs d impot courant", "passif d impot courant",
+    ],
+    "deferred_tax_liabilities": [
+        "passifs d impot differe", "passif d impot differe",
+    ],
+    "accruals_other_liabilities": [
+        "comptes de regularisation et autres passifs",
+        "comptes de regularisation et passifs divers",
+    ],
+    "held_for_sale_liabilities": [
+        "dettes liees aux actifs non courants destines a etre cedes",
+    ],
+    "insurance_contract_liabilities": [
+        "passifs relatifs aux contrats des activites d assurance",
+        "passifs relatifs aux contrats d assurance",
+    ],
+    "bank_provisions": ["provisions"],
+    "subsidies_guarantee_funds": [
+        "subventions et fonds assimiles",
+    ],
+    "subordinated_debt": [
+        "dettes subordonnees et fonds speciaux de garantie",
+        "dettes subordonnees",
+    ],
+    "capital_related_reserves": ["capital et reserves liees"],
+    "consolidated_reserves": ["reserves consolidees"],
+    "consolidated_reserves_group": [
+        "reserves consolidees part du groupe",
+    ],
+    "consolidated_reserves_minority": [
+        "reserves consolidees part des minoritaires",
+    ],
+    "oci_equity": [
+        "gains et pertes comptabilises directement en capitaux propres",
+        "gains et pertes comptabilises directement en fonds propres",
+    ],
+    "oci_group": [
+        "gains et pertes comptabilises directement en capitaux propres part du groupe",
+    ],
+    "oci_minority": [
+        "gains et pertes comptabilises directement en capitaux propres part des minoritaires",
+    ],
+    # CPC bancaire
+    "interest_income": [
+        "interets et produits assimiles",
+    ],
+    "interest_expense": [
+        "interets et charges assimilees",
+    ],
+    "fee_income": ["commissions produits", "produits de commissions"],
+    "fee_expense": ["commissions charges", "charges de commissions"],
+    "net_fees": ["commissions nettes", "marge sur commissions"],
+    "gains_fvtpl": [
+        "gains ou pertes nets sur instruments financiers a la juste valeur par resultat",
+        "gains nets sur instruments financiers a la juste valeur",
+    ],
+    "gains_fvoci": [
+        "gains ou pertes nets sur actifs financiers a la juste valeur par capitaux propres",
+        "gains ou pertes nets sur actifs financiers disponibles a la vente",
+    ],
+    "other_activity_income": ["produits des autres activites"],
+    "other_activity_expense": ["charges des autres activites"],
+    "general_operating_expenses": [
+        "charges generales d exploitation",
+    ],
+    "personnel_expenses": ["charges de personnel"],
+    "depreciation_amortization": [
+        "dotations aux amortissements et depreciations des immobilisations",
+        "dotations aux amortissements des immobilisations",
+        "dotations aux amortissements et provisions",
+    ],
+    "gross_operating_income": [
+        "resultat brut d exploitation", "rbe",
+    ],
+    "cost_of_risk": ["cout du risque"],
+    "equity_method_income": [
+        "quote part du resultat net des entreprises mises en equivalence",
+        "quote part de resultat des entreprises mises en equivalence",
+    ],
+    "gains_other_assets": [
+        "gains ou pertes nets sur autres actifs",
+    ],
+    "goodwill_value_change": [
+        "variation de valeur des ecarts d acquisition",
+    ],
+    # BPA imprimé sous le CPC (Phase 2) — grandeur par action,
+    # jamais le résultat net (garde Étape 75 ci-dessous).
+    "earnings_per_share": [
+        "resultat par action", "resultat net par action",
+        "benefice par action", "earnings per share",
+    ],
+}
+
+# Champs de charge bancaire : imprimés souvent en négatif
+# (parenthèses) dans le CPC, stockés en magnitude positive —
+# le ratio coefficient d'exploitation et l'identité
+# PNB − charges − dotations = RBE lisent alors sans signe.
+BANK_EXPENSE_FIELDS = frozenset({
+    "interest_expense", "fee_expense", "other_activity_expense",
+    "general_operating_expenses", "personnel_expenses",
+    "depreciation_amortization", "cost_of_risk",
+})
+
 # Build a reverse lookup: folded_alias → normalized_name
 _ALIAS_LOOKUP: dict[str, str] = {}
 for _norm_name, _aliases in METRIC_ALIASES.items():
     for _alias in _aliases:
         _ALIAS_LOOKUP[_fold(_alias)] = _norm_name
+
+# Étape 82 : lookup complet (communs + banque) pour
+# l'appariement CONTRAINT au gabarit et pour les questions.
+# L'extraction globale continue d'utiliser _ALIAS_LOOKUP seul :
+# hors section banque, un libellé bancaire ne mappe rien.
+_BANK_ALIAS_LOOKUP: dict[str, str] = {}
+for _norm_name, _aliases in BANK_METRIC_ALIASES.items():
+    for _alias in _aliases:
+        _BANK_ALIAS_LOOKUP[_fold(_alias)] = _norm_name
+_ALL_ALIAS_LOOKUP: dict[str, str] = {**_ALIAS_LOOKUP, **_BANK_ALIAS_LOOKUP}
+
+# Formes courtes de QUESTION des champs banque (jamais des
+# libellés d'extraction : « dépôts » seul dans un rapport
+# n'est pas un poste, mais « dépôts atw 2024 » est la
+# question télégraphique d'Omar).
+_QUESTION_ONLY_ALIASES: dict[str, str] = {
+    "depots": "customer_deposits",
+    "depots clients": "customer_deposits",
+    "credits": "customer_loans",
+    "credits clients": "customer_loans",
+    "encours de credits": "customer_loans",
+    "cout du risque": "cost_of_risk",
+    "rbe": "gross_operating_income",
+    "resultat brut d exploitation": "gross_operating_income",
+    "dettes subordonnees": "subordinated_debt",
+    "provisions": "bank_provisions",
+    "bpa": "earnings_per_share",
+    "benefice par action": "earnings_per_share",
+    "resultat par action": "earnings_per_share",
+}
+_QUESTION_ALIAS_LOOKUP: dict[str, str] = {
+    **_ALL_ALIAS_LOOKUP, **_QUESTION_ONLY_ALIASES,
+}
 
 # ── Statement type classification ─────────────────────────────────────────────
 
@@ -428,6 +667,24 @@ _STATEMENT_MAP: dict[str, str] = {
 }
 
 
+
+# Étape 82 : catégorie/état des champs banque (classify_metric).
+for _name in BANK_METRIC_ALIASES:
+    _CATEGORY_MAP.setdefault(_name, "banking")
+    _STATEMENT_MAP.setdefault(
+        _name,
+        "income_statement" if _name in (
+            "interest_income", "interest_expense", "fee_income",
+            "fee_expense", "net_fees", "gains_fvtpl", "gains_fvoci",
+            "other_activity_income", "other_activity_expense",
+            "general_operating_expenses", "personnel_expenses",
+            "depreciation_amortization", "gross_operating_income",
+            "cost_of_risk", "equity_method_income",
+            "gains_other_assets", "goodwill_value_change",
+            "earnings_per_share",
+        ) else "balance_sheet",
+    )
+
 # Pluriels fréquents des libellés : les alias sont écrits au
 # singulier (« charge d'impot ») mais les rapports écrivent souvent
 # le pluriel (« Charges d'impôt sur les bénéfices ») — sans ce
@@ -445,15 +702,18 @@ _SINGULARS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _match_label(folded: str) -> str | None:
+def _match_label(folded: str, lookup: dict | None = None) -> str | None:
     """Le cœur de la reconnaissance : correspondance exacte, sinon
     l'alias contenu le plus long (le plus précis gagne). Les alias
     très courts (3 lettres ou moins : PNB, EBE, REX…) sont des
-    sigles — ils ne comptent que comme MOT ENTIER."""
-    if folded in _ALIAS_LOOKUP:
-        return _ALIAS_LOOKUP[folded]
+    sigles — ils ne comptent que comme MOT ENTIER. lookup permet
+    l'appariement contraint (Étape 82) : seuls les alias du
+    gabarit en cours concourent."""
+    lookup = _ALIAS_LOOKUP if lookup is None else lookup
+    if folded in lookup:
+        return lookup[folded]
     best: tuple[int, str] | None = None
-    for alias, norm_name in _ALIAS_LOOKUP.items():
+    for alias, norm_name in lookup.items():
         if len(alias) <= 3:
             hit = re.search(rf"(?:^| ){re.escape(alias)}(?: |$)", folded)
             if not hit:
@@ -465,14 +725,21 @@ def _match_label(folded: str) -> str | None:
     return best[1] if best else None
 
 
-def normalize_metric_name(raw_label: str) -> str | None:
+def normalize_metric_name(raw_label: str, allowed=None) -> str | None:
     """Traduit un libellé lu dans un rapport vers son nom unique.
 
     Rend le nom unique (ex. 'net_income'), ou None si le libellé
     n'est pas reconnu. Si aucun alias ne correspond, on réessaie
     avec le libellé mis au singulier (voir _SINGULARS) : ce secours
     ne peut pas casser une correspondance existante, il ne sert
-    que lorsqu'on n'avait rien trouvé."""
+    que lorsqu'on n'avait rien trouvé.
+
+    Étape 82 — allowed : ensemble de champs du gabarit en
+    cours (section banque). L'appariement est alors contraint
+    à ces champs : un libellé ne peut pas mapper hors gabarit
+    (« chiffre d'affaires » dans un CPC bancaire -> None,
+    « provisions » -> provisions bancaires). Sans allowed,
+    comportement global inchangé."""
     folded = _fold(raw_label)
     if not folded:
         return None
@@ -485,8 +752,22 @@ def normalize_metric_name(raw_label: str) -> str | None:
     # net — l'alias « résultat net » au milieu empoisonnait la
     # base. « Résultat net part du groupe » n'est pas touché : il
     # commence par l'indicateur, pas par « part ».
-    if folded.startswith(("part ", "pourcentage ")):
+    if folded.startswith("pourcentage "):
         return None
+    if folded.startswith("part ") and allowed is None:
+        return None
+    # Étape 82 : en appariement contraint, « Part du Groupe »
+    # nu est une ligne [dont] du gabarit banque ; le parent
+    # (réserves / OCI / résultat net) est tranché par
+    # l'appelant qui suit la séquence (table_analyzer /
+    # lecteur de lignes). Ici on rend le marqueur du parent
+    # par défaut le plus fréquent sous le résultat net ;
+    # l'appelant remappe selon le dernier total vu.
+    if allowed is not None and folded in (
+            "part du groupe", "part des minoritaires"):
+        return ("net_income_group_share"
+                if folded == "part du groupe"
+                else "minority_interests")
 
     # Étape 32 (audit du 4 décembre 2026) : trois autres formes
     # qui ne sont JAMAIS l'indicateur qu'elles contiennent.
@@ -526,6 +807,14 @@ def normalize_metric_name(raw_label: str) -> str | None:
     # Étape 80 : « dividende par action » est SA propre grandeur
     # (le DPS), pas un sous-périmètre — le garde « par action »
     # ne s'applique pas aux libellés de dividende.
+    # Étape 82 : le BPA imprimé est SA grandeur (par action),
+    # comme le DPS — il mappe earnings_per_share, jamais le RN.
+    if any(marker in folded for marker in (
+            "resultat par action", "resultat net par action",
+            "benefice par action", "earnings per share")):
+        if allowed is None or "earnings_per_share" in allowed:
+            return "earnings_per_share"
+        return None
     if "dividende" not in folded and "dividend" not in folded and any(
             marker in folded for marker in (
             "par action", "per share", "par segment",
@@ -577,13 +866,20 @@ def normalize_metric_name(raw_label: str) -> str | None:
             "debut de l exercice", "a l ouverture")):
         return None
 
-    found = _match_label(folded)
+    if allowed is None:
+        lookup = _ALIAS_LOOKUP
+    else:
+        lookup = {
+            alias: name for alias, name in _ALL_ALIAS_LOOKUP.items()
+            if name in allowed
+        }
+    found = _match_label(folded, lookup)
     if not found:
         singular = folded
         for pattern, repl in _SINGULARS:
             singular = re.sub(pattern, repl, singular)
         if singular != folded:
-            found = _match_label(singular)
+            found = _match_label(singular, lookup)
 
     # Étape 32, suite : un FLUX n'est pas un STOCK. Un libellé de
     # flux coupé en cellules (« Flux net de trésorerie » sans la
@@ -617,6 +913,14 @@ def normalize_metric_name_fuzzy(question: str) -> str | None:
     exact = normalize_metric_name(question)
     if exact:
         return exact
+    # Étape 82 : les champs du gabarit banque sont
+    # interrogeables (« dépôts atw 2024 », « coût du risque
+    # bmci 2024 ») — alias de question + alias banque, dans
+    # le chemin QUESTION seulement.
+    folded_q = _fold(question)
+    found_q = _match_label(folded_q, _QUESTION_ALIAS_LOOKUP)
+    if found_q:
+        return found_q
     folded = _fold(question)
     if not folded:
         return None
@@ -624,7 +928,7 @@ def normalize_metric_name_fuzzy(question: str) -> str | None:
 
     words = folded.split()
     scored: list[tuple[float, str]] = []
-    for alias, norm_name in _ALIAS_LOOKUP.items():
+    for alias, norm_name in _QUESTION_ALIAS_LOOKUP.items():
         if len(alias) < 6:
             continue
         n = alias.count(" ") + 1

@@ -972,6 +972,17 @@ def _named_unknown_company(question: str) -> str | None:
 # Mots qui occupent la place de l'indicateur ou de la
 # grammaire dans une question télégraphique — jamais une
 # société inconnue.
+def _registry_words() -> set:
+    from extraction.registry import FIELDS
+
+    return {
+        tok
+        for field in FIELDS.values()
+        for alias in field.aliases_question + (field.label_fr,)
+        for tok in re.findall(r"[a-z0-9]+", _fold(alias))
+    }
+
+
 _TERSE_KNOWN_WORDS = _UNKNOWN_STOP | {
     "et", "en", "de", "du", "des", "la", "le", "les", "au", "aux",
     "pour", "par", "sur", "dans", "quel", "quelle", "est", "sont",
@@ -982,7 +993,11 @@ _TERSE_KNOWN_WORDS = _UNKNOWN_STOP | {
     "social", "revenue", "income", "equity", "assets", "sheet",
     "balance", "statement", "cash", "flow", "net", "gross",
     "margin", "operating", "action", "annee", "exercice",
-}
+    # Étape 82 : les mots des champs du gabarit banque
+    # (dépôts, crédits, coût, risque, provisions…) sont des
+    # mots d'indicateur, jamais des sociétés inconnues. La
+    # liste vient du registre : un champ ajouté y entre seul.
+} | _registry_words()
 
 
 def _terse_unknown_company(question: str) -> str | None:

@@ -25,8 +25,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import EXTRACTION_CONFIDENCE_THRESHOLD, EXTRACTION_DEBUG
 from db.models import (
-    BalanceSheet, CashFlow, Company, ExtractionError,
-    FinancialMetric, IncomeStatement, Report,
+    BalanceSheet, CashFlow, Company, DividendEvent,
+    ExtractionError, FinancialMetric, IncomeStatement, Report,
+    SharesOutstanding,
 )
 from db.session import check_connection, get_db
 from extraction.confidence import is_plausible_magnitude
@@ -123,6 +124,9 @@ def persist_result(db, report: Report, result: ExtractionResult,
         db.query(FinancialMetric).filter_by(report_id=report.id).delete()
         for _model in (IncomeStatement, BalanceSheet, CashFlow):
             db.query(_model).filter_by(report_id=report.id).delete()
+        # Étape 82 : les événements dividende sourcés par ce
+        # rapport sont régénérés aussi (pas d'accumulation).
+        db.query(DividendEvent).filter_by(report_id=report.id).delete()
         db.flush()
 
     # ── Financial metrics ─────────────────────────────────────────────────────
@@ -178,6 +182,11 @@ def persist_result(db, report: Report, result: ExtractionResult,
                 existing.framework  = getattr(m, "framework", None)
                 existing.value_mad  = value_to_mad(m.value, m.unit)
                 existing.unit_source = None if m.unit else "inconnue"
+                existing.parent_field = getattr(m, "parent_field", None)
+                existing.quarantined = bool(
+                    getattr(m, "quarantined", False))
+                existing.quarantine_reason = getattr(
+                    m, "quarantine_reason", None)
             continue
 
         db.add(FinancialMetric(
@@ -203,7 +212,85 @@ def persist_result(db, report: Report, result: ExtractionResult,
             confidence             = m.confidence,
             extraction_method      = m.extraction_method,
             validation_warning     = m.validation_warning,
+            parent_field           = getattr(m, "parent_field", None),
+            quarantined            = bool(
+                getattr(m, "quarantined", False)),
+            quarantine_reason      = getattr(
+                m, "quarantine_reason", None),
         ))
+
+    # ── Dividendes et actions (Étape 82, Phase 2) ─────────────
+    for event in getattr(result, "dividend_events", []) or []:
+        fiscal_year = event.fiscal_year
+        if fiscal_year is None:
+            # Proposition lue dans le rapport N = exercice N ;
+            # versement pendant N = exercice N-1.
+            fiscal_year = (
+                report.year - 1 if event.paid_in_report_year
+                else report.year
+            )
+        existing_event = (
+            db.query(DividendEvent)
+            .filter_by(company_id=company_id,
+                       fiscal_year=fiscal_year,
+                       source_kind=event.source_kind)
+            .first()
+        )
+        if existing_event is None:
+            db.add(DividendEvent(
+                company_id=company_id,
+                fiscal_year=fiscal_year,
+                dps_mad=event.dps_mad,
+                total_mad=event.total_mad,
+                payment_date=event.payment_date,
+                detachment_date=event.detachment_date,
+                source_kind=event.source_kind,
+                source_page=event.source_page,
+                report_id=report.id,
+                confidence=event.confidence,
+            ))
+        elif event.confidence >= (existing_event.confidence or 0):
+            for attr in ("dps_mad", "total_mad", "payment_date",
+                         "detachment_date", "source_page"):
+                value = getattr(event, attr)
+                if value is not None:
+                    setattr(existing_event, attr, value)
+            existing_event.report_id = report.id
+            existing_event.confidence = event.confidence
+
+    shares = getattr(result, "shares", None)
+    if shares is not None:
+        existing_shares = (
+            db.query(SharesOutstanding)
+            .filter_by(company_id=company_id, year=report.year)
+            .first()
+        )
+        if existing_shares is None:
+            db.add(SharesOutstanding(
+                company_id=company_id,
+                year=report.year,
+                shares_end=shares.shares_end,
+                shares_weighted_avg=shares.shares_weighted_avg,
+                treasury_shares=shares.treasury_shares,
+                nominal_mad=shares.nominal_mad,
+                source_page=shares.source_page,
+                report_id=report.id,
+                confidence=shares.confidence,
+            ))
+        else:
+            for attr in ("shares_end", "shares_weighted_avg",
+                         "treasury_shares", "nominal_mad",
+                         "source_page"):
+                value = getattr(shares, attr)
+                if value is not None and (
+                        getattr(existing_shares, attr) is None
+                        or shares.confidence
+                        >= (existing_shares.confidence or 0)):
+                    setattr(existing_shares, attr, value)
+            existing_shares.report_id = report.id
+            existing_shares.confidence = max(
+                existing_shares.confidence or 0, shares.confidence)
+
 
     # ── Structured statements ─────────────────────────────────────────────────
     # Le schéma impose UN état par rapport (report_id unique dans

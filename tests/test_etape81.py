@@ -145,13 +145,15 @@ def test_human_units():
 # ── Registre des champs ───────────────────────────────────────
 
 def test_registry_covers_31_fields():
-    assert len(FIELDS) == 31
-    assert set(FIELDS) == set(METRIC_ALIASES)
+    # Étape 82 : le registre a grandi (gabarit banque) ; les
+    # 31 champs d'origine y sont toujours, noms inchangés.
+    assert set(METRIC_ALIASES) <= set(FIELDS)
     for name, f in FIELDS.items():
         assert f.label_fr and f.label_fr != name
         assert f.category != "other" or name in (
             "dividend_per_share", "dividends")
-        assert f.aliases_extract == tuple(METRIC_ALIASES[name])
+        if name in METRIC_ALIASES:
+            assert f.aliases_extract == tuple(METRIC_ALIASES[name])
         assert f.aliases_question, name
     assert FIELDS["dividend_per_share"].unit_family == "par_action"
     assert REGISTRY_VERSION >= 1
@@ -167,17 +169,17 @@ def test_registry_positive_set_matches_serving():
 
 def test_sync_field_registry(db81):
     db, _c, _r = db81
-    assert sync_field_registry(db) == 31
+    assert sync_field_registry(db) == len(FIELDS)
     db.commit()
     rows = db.query(FieldRegistry).all()
-    assert len(rows) == 31
+    assert len(rows) == len(FIELDS)
     rn = db.query(FieldRegistry).filter_by(name="net_income").one()
     assert rn.label_fr == "Résultat net"
     assert "rn" in rn.aliases_question
-    # Idempotent : deuxième synchro, toujours 31.
-    assert sync_field_registry(db) == 31
+    # Idempotent : deuxième synchro, même compte.
+    assert sync_field_registry(db) == len(FIELDS)
     db.commit()
-    assert db.query(FieldRegistry).count() == 31
+    assert db.query(FieldRegistry).count() == len(FIELDS)
 
 
 # ── Persistance scope / value_mad ─────────────────────────────

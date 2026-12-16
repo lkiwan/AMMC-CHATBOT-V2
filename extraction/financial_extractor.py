@@ -42,12 +42,21 @@ import pdfplumber
 from .confidence import calculate_confidence, is_plausible_magnitude
 from .normalizer import detect_unit, parse_number, parse_value_with_unit
 from .ocr_detector import needs_ocr
-from .table_analyzer import MetricCell, analyze_table
+from .dividends_shares import (
+    ExtractedDividend, ExtractedShares,
+    extract_dividends_from_text, extract_shares_from_text,
+)
+from .identities import IdentityReport, check_identities
+from .registry import BANK_TEMPLATE
+from .table_analyzer import MetricCell, analyze_table, remap_dont_line
 from .validator import (
     validate_balance_sheet, validate_income_statement,
     validate_year,
 )
-from .vocabulary import _fold, classify_metric, normalize_metric_name
+from .vocabulary import (
+    BANK_EXPENSE_FIELDS, BANK_METRIC_ALIASES, _fold,
+    classify_metric, normalize_metric_name, value_to_mad,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +101,11 @@ class ExtractedMetric:
     # viendra avec les gabarits.
     scope: str = "inconnu"
     framework: Optional[str] = None
+    # Étape 82 : ligne [dont] -> champ parent ; quarantaine
+    # par identité de contrôle (extraction/identities.py).
+    parent_field: Optional[str] = None
+    quarantined: bool = False
+    quarantine_reason: Optional[str] = None
 
 
 @dataclass
@@ -119,6 +133,11 @@ class ExtractionResult:
     errors: list[str] = field(default_factory=list)
     duration_seconds: float = 0.0
     extraction_quality: float = 0.0
+    # Étape 82 (Phases 1-2) : événements dividende, nombre
+    # d'actions, rapport d'identités de contrôle.
+    dividend_events: list = field(default_factory=list)
+    shares: Optional[ExtractedShares] = None
+    identity_report: Optional[IdentityReport] = None
 
     @property
     def n_metrics(self) -> int:
@@ -447,6 +466,40 @@ def _line_header_years(lines):
     return None, -1
 
 
+# Étape 82 : marqueurs d'une section d'états BANCAIRES.
+# Deux marqueurs au moins : un seul (« provisions ») ne dit
+# rien, la combinaison PNB + dépôts/coût du risque est la
+# signature du CPC/bilan bancaire IFRS.
+_BANK_PAGE_MARKERS = (
+    "produit net bancaire",
+    "dettes envers la clientele",
+    "creances sur la clientele",
+    "cout du risque",
+    "resultat brut d exploitation",
+    "passifs financiers a la juste valeur",
+    "actifs financiers a la juste valeur",
+    "dettes envers les etablissements de credit",
+    "charges generales d exploitation",
+)
+
+# Champs autorisés dans une section banque : le gabarit +
+# toutes les lignes banque du registre + capital/DPS.
+# « revenue » en est ABSENT à dessein : une banque n'a pas
+# de chiffre d'affaires, c'est le PNB (faute professionnelle
+# de le mapper, rapport expert).
+_BANK_ALLOWED_FIELDS = frozenset(
+    set(BANK_TEMPLATE) | set(BANK_METRIC_ALIASES)
+    | {"share_capital", "dividend_per_share"}
+)
+
+
+def _is_bank_statement_page(page_text: str) -> bool:
+    folded = _fold(page_text or "")
+    hits = sum(1 for marker in _BANK_PAGE_MARKERS
+               if marker in folded)
+    return hits >= 2
+
+
 class FinancialExtractor:
     """Extrait les données financières structurées d'un rapport PDF.
     confidence_threshold : le seuil de rejet (voir l'en-tête).
@@ -463,6 +516,8 @@ class FinancialExtractor:
         # détecté dans les en-têtes, None si inconnu.
         self._scope: str | None = None
         self._framework: str | None = None
+        self._dividend_events: list = []
+        self._shares_candidates: list = []
         self.confidence_threshold = confidence_threshold
         self.debug = debug
 
@@ -514,6 +569,8 @@ class FinancialExtractor:
                 # résultat IAM p.25), la section le dit.
                 self._scope = None
                 self._framework = None
+                self._dividend_events = []
+                self._shares_candidates = []
                 for page_idx, page in enumerate(pdf.pages, start=1):
                     try:
                         for view in _page_views(page):
@@ -581,6 +638,19 @@ class FinancialExtractor:
             kept.append(m)
         metrics = kept
 
+        # Étape 82 : identités de contrôle par état — un
+        # bilan/CPC qui ne boucle pas part en quarantaine
+        # (stocké marqué, jamais servi, jamais réparé).
+        identity_report = check_identities(metrics)
+        for failure in identity_report.failures:
+            logger.warning(
+                "Étape 82 : identité %s cassée (%s, %s) — "
+                "état en quarantaine",
+                failure.name, failure.scope, failure.year)
+
+        dividend_events = self._collect_dividend_events(metrics)
+        shares = self._best_shares()
+
         # Build structured statements
         statements = self._build_statements(metrics)
 
@@ -611,9 +681,81 @@ class FinancialExtractor:
             errors=errors,
             duration_seconds=duration,
             extraction_quality=quality,
+            dividend_events=dividend_events,
+            shares=shares,
+            identity_report=identity_report,
         )
 
     # ── Private helpers ───────────────────────────────────────────────────
+
+    def _collect_dividend_events(self, metrics):
+        """Fusionne les événements lus dans le texte (AGO,
+        rapport de gestion) et ceux déduits des indicateurs :
+        total versé du tableau de flux (année N -> exercice
+        N-1) et DPS stocké (exercice = année de la ligne).
+        Même (exercice, source) : la plus confiante gagne,
+        les champs manquants sont complétés."""
+        events = list(self._dividend_events)
+        for m in metrics:
+            if m.quarantined or m.value is None:
+                continue
+            if m.normalized_name == "dividends":
+                total = value_to_mad(abs(m.value), m.unit)
+                if total:
+                    events.append(ExtractedDividend(
+                        fiscal_year=m.year - 1, total_mad=total,
+                        source_kind="flux",
+                        source_page=m.source_page,
+                        confidence=min(m.confidence, 0.85),
+                        paid_in_report_year=True,
+                    ))
+            elif m.normalized_name == "dividend_per_share":
+                dps = value_to_mad(m.value, m.unit)
+                if dps and 0 < dps <= 100_000:
+                    events.append(ExtractedDividend(
+                        fiscal_year=m.year, dps_mad=dps,
+                        source_kind="rapport_gestion",
+                        source_page=m.source_page,
+                        confidence=min(m.confidence, 0.8),
+                    ))
+        merged: dict[tuple, ExtractedDividend] = {}
+        for e in events:
+            if e.fiscal_year is None:
+                continue
+            key = (e.fiscal_year, e.source_kind)
+            current = merged.get(key)
+            if current is None:
+                merged[key] = e
+                continue
+            winner, loser = (
+                (e, current) if e.confidence > current.confidence
+                else (current, e))
+            for attr in ("dps_mad", "total_mad", "payment_date",
+                         "detachment_date", "source_page"):
+                if getattr(winner, attr) is None:
+                    setattr(winner, attr, getattr(loser, attr))
+            merged[key] = winner
+        return sorted(merged.values(),
+                      key=lambda e: (e.fiscal_year, e.source_kind))
+
+    def _best_shares(self):
+        """La meilleure lecture du nombre d'actions : celle
+        qui porte un total, à la plus haute confiance ; les
+        champs manquants sont complétés par les autres."""
+        candidates = [c for c in self._shares_candidates if c]
+        if not candidates:
+            return None
+        candidates.sort(
+            key=lambda c: (c.shares_end is not None,
+                           c.confidence),
+            reverse=True)
+        best = candidates[0]
+        for other in candidates[1:]:
+            for attr in ("shares_end", "shares_weighted_avg",
+                         "treasury_shares", "nominal_mad"):
+                if getattr(best, attr) is None:
+                    setattr(best, attr, getattr(other, attr))
+        return best
 
     def _process_page(self, page, page_idx: int) -> list[ExtractedMetric]:
         """Extrait les indicateurs d'UNE page : unité de page,
@@ -641,6 +783,26 @@ class FinancialExtractor:
         elif ("normes internationales d information financiere" in wide_head
               or "normes ifrs" in wide_head):
             self._framework = "ifrs"
+        # Étape 82 : chemins spéciaux dividende/actions —
+        # lus sur le texte de la page (déjà extrait), avant
+        # l'exclusion des annexes : l'affectation du résultat
+        # et l'annexe capital vivent justement là.
+        self._dividend_events.extend(
+            extract_dividends_from_text(page_text, page_idx))
+        shares = extract_shares_from_text(page_text, page_idx)
+        if shares is not None:
+            self._shares_candidates.append(shares)
+        # Étape 82 : section banque -> cadre ifrs_banque et
+        # appariement contraint au gabarit. Le PCEC social
+        # garde son cadre mais partage les libellés.
+        bank_page = _is_bank_statement_page(page_text)
+        if bank_page and self._framework != "pcec":
+            self._framework = "ifrs_banque"
+        allowed_fields = (
+            _BANK_ALLOWED_FIELDS
+            if bank_page or self._framework in ("ifrs_banque", "pcec")
+            else None
+        )
         # Étape 54 : une page d'annexe (ventilation, transition,
         # périmètre partiel) est ignorée ENTIÈREMENT — voir
         # _is_annex_page. Avant cette étape, l'exclusion ne
@@ -675,7 +837,7 @@ class FinancialExtractor:
         tables = page.extract_tables()
         results = self._metrics_from_tables(
             tables, page_idx, page_text, context_unit, "table",
-            statement_page)
+            statement_page, allowed_fields=allowed_fields)
         if results and statement_page and not _is_spread_page(page):
             # Étape 77 : tableau INCOMPLET — la grille
             # pdfplumber peut couper la dernière colonne
@@ -685,7 +847,8 @@ class FinancialExtractor:
             # (indicateur, année) ABSENTS des tableaux, sans
             # jamais écraser une lecture de tableau.
             line_results = self._metrics_from_lines(
-                page_text, page_idx, context_unit, statement_page)
+                page_text, page_idx, context_unit, statement_page,
+                allowed_fields=allowed_fields)
             if len(line_results) >= 3:
                 have = {(m.normalized_name, m.year) for m in results}
                 results = results + [
@@ -714,7 +877,8 @@ class FinancialExtractor:
             # était la valeur 2022). Les tableaux-texte restent
             # le repli si les lignes ne donnent pas une famille.
             line_results = self._metrics_from_lines(
-                page_text, page_idx, context_unit, statement_page)
+                page_text, page_idx, context_unit, statement_page,
+                allowed_fields=allowed_fields)
             if len(line_results) >= 3:
                 results = line_results
             if not results:
@@ -728,7 +892,8 @@ class FinancialExtractor:
                 if text_tables:
                     fallback = self._metrics_from_tables(
                         text_tables, page_idx, page_text, context_unit,
-                        "text_pattern", statement_page)
+                        "text_pattern", statement_page,
+                        allowed_fields=allowed_fields)
                     # Garde-fou densité : un vrai état donne une
                     # famille de chiffres, pas un nombre isolé.
                     if len(fallback) >= 3:
@@ -737,7 +902,8 @@ class FinancialExtractor:
 
     def _metrics_from_tables(self, tables, page_idx, page_text,
                              context_unit, method,
-                             statement_page=False):
+                             statement_page=False,
+                             allowed_fields=None):
         """Analyse une liste de tableaux d'une page et renvoie
         les indicateurs qui passent le seuil de confiance."""
         results: list[ExtractedMetric] = []
@@ -748,7 +914,9 @@ class FinancialExtractor:
             if not table or len(table) < 2:
                 continue
 
-            analysis = analyze_table(table, page=page_idx, context_unit=context_unit)
+            analysis = analyze_table(
+                table, page=page_idx, context_unit=context_unit,
+                allowed_fields=allowed_fields)
             if not analysis.metrics:
                 continue
 
@@ -790,12 +958,14 @@ class FinancialExtractor:
                     confidence=conf,
                     extraction_method=method,
                     from_statement_page=statement_page,
+                    parent_field=cell.parent_field,
                 ))
 
         return results
 
     def _metrics_from_lines(self, page_text, page_idx,
-                            context_unit, statement_page=False):
+                            context_unit, statement_page=False,
+                            allowed_fields=None):
         """Étape 50 — lire un état directement dans ses lignes
         de texte : « Libellé [note] valeur N valeur N-1 ».
         Les années viennent de l'en-tête de la page (dates
@@ -811,6 +981,7 @@ class FinancialExtractor:
         years, header_idx = _line_header_years(lines)
         if years is None:
             return results
+        last_parent = None
         for line in lines[header_idx + 1:]:
             stripped = line.strip().lstrip("•·- ").strip()
             if len(stripped) < 8:
@@ -837,14 +1008,22 @@ class FinancialExtractor:
             label = stripped[:label_end].strip(" :")
             if not 3 <= len(label) <= 70:
                 continue
-            normalized = normalize_metric_name(label)
+            normalized = normalize_metric_name(
+                label, allowed=allowed_fields)
             if normalized is None:
                 continue
+            normalized, parent_field = remap_dont_line(
+                label, last_parent, normalized)
+            if normalized in ("consolidated_reserves",
+                              "oci_equity", "net_income"):
+                last_parent = normalized
             category, statement = classify_metric(normalized)
             for match, yr in zip(tail, years):
                 value = parse_number(match.group())
                 if value is None:
                     continue
+                if normalized in BANK_EXPENSE_FIELDS and value < 0:
+                    value = abs(value)
                 conf = calculate_confidence(
                     metric_name=normalized, year=yr, value=value,
                     unit=context_unit, from_table=False)
@@ -865,6 +1044,7 @@ class FinancialExtractor:
                     confidence=conf,
                     extraction_method="text_pattern",
                     from_statement_page=statement_page,
+                    parent_field=parent_field,
                 ))
         return results
 
@@ -887,7 +1067,7 @@ class FinancialExtractor:
            (cas réel : le vrai CA de Managem en millions
            contre un montant d'annexe sans unité, tous deux
            notés 0,85)."""
-        best: dict[tuple[str, int, str], ExtractedMetric] = {}
+        best: dict[tuple, ExtractedMetric] = {}
         money = ("MAD", "KMAD", "MMAD", "BMMAD")
 
         def _wins(m: ExtractedMetric, existing: ExtractedMetric) -> bool:
@@ -909,7 +1089,12 @@ class FinancialExtractor:
             return existing.unit not in money and m.unit in money
 
         for m in metrics:
-            key = (m.normalized_name, m.year, m.statement_type)
+            # Étape 82 : la clé porte le scope — consolidé et
+            # social coexistent (chacun jugé par ses identités,
+            # le picker sert le consolidé). À scope égal,
+            # l'arbitrage historique est inchangé.
+            key = (m.normalized_name, m.year, m.statement_type,
+                   getattr(m, "scope", "inconnu") or "inconnu")
             existing = best.get(key)
             if existing is None or _wins(m, existing):
                 best[key] = m
@@ -923,11 +1108,26 @@ class FinancialExtractor:
         chaque état au validateur comptable."""
         statements: dict[str, ExtractedStatement] = {}
 
-        # Group by (statement_type, year)
-        groups: dict[tuple[str, int], list[ExtractedMetric]] = {}
+        # Group by (statement_type, year, scope) — Étape 82 :
+        # consolidé et social ne se mélangent plus dans les
+        # tables larges ; la quarantaine n'y entre pas.
+        groups: dict[tuple, list[ExtractedMetric]] = {}
         for m in metrics:
-            key = (m.statement_type, m.year)
+            if getattr(m, "quarantined", False):
+                continue
+            key = (m.statement_type, m.year,
+                   getattr(m, "scope", "inconnu") or "inconnu")
             groups.setdefault(key, []).append(m)
+        # Un état large par (type, année) : le meilleur scope.
+        _scope_rank = {"consolide": 2, "inconnu": 1, "social": 0}
+        best_group: dict[tuple, tuple] = {}
+        for key in groups:
+            base = key[:2]
+            if (base not in best_group
+                    or _scope_rank.get(key[2], 1)
+                    > _scope_rank.get(best_group[base][2], 1)):
+                best_group[base] = key
+        groups = {k: groups[k] for k in best_group.values()}
 
         # Map normalized_name → statement field name
         _FIELD_MAP = {
@@ -964,7 +1164,7 @@ class FinancialExtractor:
             "net_change_in_cash":    "net_change_in_cash",
         }
 
-        for (stmt_type, year), group in groups.items():
+        for (stmt_type, year, _scope), group in groups.items():
             key = f"{stmt_type}_{year}"
             unit = next((m.unit for m in group if m.unit), None)
             avg_conf = sum(m.confidence for m in group) / len(group)

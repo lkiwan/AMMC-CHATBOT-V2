@@ -77,6 +77,97 @@ def _render(company, row, source, per_share: bool) -> str:
     )
 
 
+_SOURCE_LABELS = {
+    "ago": "résolution d'affectation du résultat (AGO)",
+    "rapport_gestion": "rapport de gestion / rapport annuel",
+    "variations_cp": "variations des capitaux propres",
+    "flux": "tableau de flux de trésorerie",
+    "detachement": "avis de détachement",
+}
+
+
+def _events(db, company):
+    """Événements dividende de la société, par exercice :
+    {exercice: meilleur événement} (confiance, puis DPS)."""
+    from db.models import DividendEvent
+
+    try:
+        rows = (
+            db.query(DividendEvent)
+            .filter_by(company_id=company.id)
+            .all()
+        )
+    except Exception:
+        db.rollback()
+        return {}
+    best = {}
+    for row in rows:
+        rank = (row.confidence or 0, row.dps_mad is not None,
+                row.total_mad is not None)
+        current = best.get(row.fiscal_year)
+        if current is None or rank > current[0]:
+            best[row.fiscal_year] = (rank, row)
+    return {year: row for year, (_rank, row) in best.items()}
+
+
+def _render_event(company, event, per_share: bool) -> str:
+    parts = []
+    if event.dps_mad is not None:
+        parts.append(
+            f"**Dividende par action — {company.name} "
+            f"(exercice {event.fiscal_year}) : "
+            f"{da._fmt(event.dps_mad)} MAD par action**")
+    if event.total_mad is not None:
+        human = da.format_mad_human(float(event.total_mad))
+        total = da._fmt(event.total_mad)
+        parts.append(
+            f"**Dividende total — {company.name} "
+            f"(exercice {event.fiscal_year}) : {total} MAD"
+            + (f" ({human})" if human else "") + "**")
+    if per_share and event.dps_mad is None and parts:
+        parts.insert(0, "Le dividende par action n'est pas "
+                        "dans la base ; voici le total :")
+    notes = []
+    if event.payment_date:
+        notes.append(
+            f"payé le {event.payment_date.strftime('%d/%m/%Y')}")
+    if event.detachment_date:
+        notes.append(
+            "détachement le "
+            + event.detachment_date.strftime("%d/%m/%Y"))
+    source_label = _SOURCE_LABELS.get(
+        event.source_kind, event.source_kind)
+    notes.append(f"source : {source_label}"
+                 + (f" (p.{event.source_page})"
+                    if event.source_page else ""))
+    return "\n\n".join(parts) + "\n\n" + (
+        "Exercice d'origine " + str(event.fiscal_year)
+        + " ; " + " ; ".join(notes)
+        + ". Chiffres extraits des rapports annuels — base "
+          "structurée, recopiés sans calcul du modèle.")
+
+
+def _event_source(db, company, event) -> dict:
+    from db.models import Report
+
+    report = None
+    if event.report_id:
+        report = db.query(Report).filter(
+            Report.id == event.report_id).first()
+    year = report.year if report else event.fiscal_year
+    stem = (
+        report.chroma_stem if report and report.chroma_stem
+        else f"{company.normalized_name}_{year}")
+    page = event.source_page or 1
+    return {
+        "label": f"{company.name} ({event.fiscal_year}), p.{page}",
+        "page": page,
+        "report": stem,
+        "year": str(event.fiscal_year),
+        "url": da._pdf_url(stem),
+    }
+
+
 def dividend_answer(question, company_normalized, year=None):
     """Le point d'entrée, appelé par api/chat.py. Rend
     (texte, sources) ou None (le chat continue)."""
@@ -100,6 +191,40 @@ def dividend_answer(question, company_normalized, year=None):
             )
             if company is None:
                 return None
+            # Étape 82 : les événements datés d'abord (exercice
+            # d'origine + date de paiement), les indicateurs
+            # génériques en secours.
+            events = _events(db, company)
+            if wanted is not None and wanted in events:
+                event = events[wanted]
+                return _render_event(company, event, per_share), [
+                    _event_source(db, company, event)]
+            if wanted is None and events:
+                lines = [
+                    f"### Dividende — {company.name} "
+                    f"(toutes les années)",
+                    "",
+                    "| Exercice | Par action (MAD) | Total (MAD) |",
+                    "| --- | --- | --- |",
+                ]
+                sources = []
+                for fiscal in sorted(events):
+                    event = events[fiscal]
+                    lines.append(
+                        f"| {fiscal} | "
+                        f"{da._fmt(event.dps_mad) if event.dps_mad is not None else '—'} | "
+                        f"{da._fmt(event.total_mad) if event.total_mad is not None else '—'} |")
+                    src = _event_source(db, company, event)
+                    if src not in sources:
+                        sources.append(src)
+                lines += [
+                    "",
+                    "Exercice d'origine (le dividende de "
+                    "l'exercice N est payé en N+1). Chiffres "
+                    "extraits des rapports annuels — base "
+                    "structurée, recopiés sans calcul du modèle.",
+                ]
+                return "\n".join(lines), sources
             dps_rows = da._best_rows(db, company, "dividend_per_share")
             total_rows = da._best_rows(db, company, "dividends")
             # Le par-action d'abord si demandé (ou s'il existe),
@@ -116,7 +241,7 @@ def dividend_answer(question, company_normalized, year=None):
                     if row is not None:
                         source = da._source_for(db, company, row)
                         return _render(company, row, source, is_dps), [source]
-                return _absent(company, wanted, dps_rows, total_rows)
+                return _absent(company, wanted, dps_rows, total_rows, events)
             for rows, is_dps in order:
                 if rows:
                     if len(rows) == 1:
@@ -151,7 +276,7 @@ def dividend_answer(question, company_normalized, year=None):
                         "structurée, recopiés sans calcul du modèle.",
                     ]
                     return "\n".join(lines), sources
-            return _absent(company, None, dps_rows, total_rows)
+            return _absent(company, None, dps_rows, total_rows, events)
         finally:
             db.close()
     except Exception as exc:
@@ -159,7 +284,7 @@ def dividend_answer(question, company_normalized, year=None):
         return None
 
 
-def _absent(company, wanted, dps_rows, total_rows):
+def _absent(company, wanted, dps_rows, total_rows, events=None):
     """Absence honnête : ce qui existe est nommé (années du
     par-action et du total), jamais le refus du modèle."""
     if wanted is not None:
@@ -173,6 +298,10 @@ def _absent(company, wanted, dps_rows, total_rows):
             f"dans la base structurée.**"
         )
     parts = []
+    if events:
+        parts.append(
+            "Dividende connu pour les exercices : "
+            + ", ".join(str(y) for y in sorted(events)) + ".")
     if dps_rows:
         parts.append(
             "Dividende par action disponible pour : "

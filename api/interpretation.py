@@ -367,7 +367,7 @@ def _detect_margin(question):
     detected = _detect_ratio(question)
     if detected is None:
         return None
-    label, _nums, _dens, fmt = detected
+    label, _nums, _dens, fmt, _num_sum = detected
     if fmt != "pct" or not label.startswith("Marge"):
         return None
     return detected
@@ -458,7 +458,7 @@ def _build_margin(company_normalized, detected, wanted):
         _suspect_years,
     )
 
-    label, num_c, den_c, _fmt = detected
+    label, num_c, den_c, _fmt, _num_sum = detected
     db = SessionLocal()
     try:
         company = (

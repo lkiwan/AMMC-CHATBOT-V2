@@ -270,6 +270,76 @@ def statement_answer(question: str, company_normalized: str | None,
         return None
 
 
+# ── Rendu gabarit banque (Étape 82) ───────────────────────────
+# Quand les champs du gabarit banque existent pour l'année,
+# le bilan/CPC se rend dans l'ordre d'impression du gabarit,
+# depuis financial_metrics (une seule vérité), lignes
+# manquantes simplement absentes, quarantaine exclue par le
+# picker. Sinon, le rendu historique (tables larges) reste.
+
+_BANK_SECTIONS = {
+    "bilan": ("bilan_actif", "bilan_passif"),
+    "cpc": ("cpc_bancaire",),
+}
+_BANK_COMMON = {
+    "bilan": ("total_assets", "equity", "net_income",
+              "total_liabilities"),
+    "cpc": ("net_banking_income", "operating_income",
+            "profit_before_tax", "income_tax", "net_income",
+            "net_income_group_share", "minority_interests"),
+}
+
+
+def _render_bank_template(spec, company, year, db):
+    """(texte, source) ou None si le gabarit banque n'est pas
+    assez rempli pour cette année (< 4 champs banque)."""
+    if spec["kind"] not in _BANK_SECTIONS:
+        return None
+    from api import direct_answers as da
+    from extraction.registry import BANK_TEMPLATE, FIELDS
+
+    sections = _BANK_SECTIONS[spec["kind"]]
+    fields = [
+        name for name in BANK_TEMPLATE
+        if FIELDS[name].statement in sections
+        or name in _BANK_COMMON[spec["kind"]]
+    ]
+    rows = []
+    bank_filled = 0
+    for name in fields:
+        row = da._best_rows(db, company, name).get(year)
+        if row is None:
+            continue
+        mad = da.row_mad(row)
+        if mad is None or mad == 0:
+            continue
+        rows.append((name, row, mad))
+        if FIELDS[name].frameworks:
+            bank_filled += 1
+    if bank_filled < 4 or len(rows) < _MIN_ROWS:
+        return None
+    unit_label, divisor = da._display_unit(
+        [mad for _n, _r, mad in rows])
+    lines = [
+        f"### {spec['title']} — {company.name} ({year})",
+        "",
+        f"| Ligne | Montant ({unit_label}) |",
+        "| --- | --- |",
+    ]
+    for name, _row, mad in rows:
+        lines.append(
+            f"| {FIELDS[name].label_fr} | "
+            f"{_fmt(mad / divisor)} |")
+    source = da._source_for(db, company, rows[0][1])
+    lines += [
+        "",
+        f"Données structurées extraites du rapport annuel "
+        f"(p.{source['page']}) — gabarit banque, chiffres "
+        f"recopiés de la base, sans calcul du modèle.",
+    ]
+    return "\n".join(lines), source
+
+
 def _render_report(spec: dict, company: Company, report: Report,
                    db) -> tuple[str, dict] | None:
     """Le tableau d'UN rapport, s'il est utilisable (état présent
@@ -298,9 +368,11 @@ def _statement_absent(spec, company, reports, wanted, db):
     extraits (cas réel : « bilan iam 2025 » recevait un refus
     citant quatre pages, alors que la détection avait bien
     reconnu la demande). Les années disponibles sont nommées."""
-    available = sorted(
-        r.year for r in reports if _render_report(spec, company, r, db)
-    )
+    available = sorted({
+        r.year for r in reports
+        if _render_report(spec, company, r, db)
+        or _render_bank_template(spec, company, r.year, db)
+    })
     title = spec["title"]
     if wanted is not None:
         head = (
@@ -349,6 +421,9 @@ def _build_answer(spec: dict, company_normalized: str,
         # Année demandée = cette année-là seulement, jamais une
         # autre servie en silence.
         if wanted is not None:
+            block = _render_bank_template(spec, company, wanted, db)
+            if block is not None:
+                return block[0], [block[1]]
             for report in reports:
                 if report.year != wanted:
                     continue
@@ -362,7 +437,10 @@ def _build_answer(spec: dict, company_normalized: str,
         blocks: list[str] = []
         sources: list[dict] = []
         for report in sorted(reports, key=lambda r: r.year):
-            block = _render_report(spec, company, report, db)
+            block = (
+                _render_bank_template(spec, company, report.year, db)
+                or _render_report(spec, company, report, db)
+            )
             if block is not None:
                 blocks.append(block[0])
                 sources.append(block[1])

@@ -295,6 +295,17 @@ class FinancialMetric(Base):
     )
     is_validated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     validation_warning: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Étape 82 (Phase 1 gabarits) : quarantaine par identité de
+    # contrôle. Un état qui ne boucle pas (actif ≠ passif,
+    # PNB − charges − dotations ≠ RBE…) voit ses lignes
+    # stockées mais marquées — jamais servies en déterministe,
+    # jamais « réparées » pour faire boucler.
+    quarantined: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    quarantine_reason: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -370,6 +381,94 @@ class CompanyAlias(Base):
     )
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     note_fr: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+# ── Dividendes et actions (Étape 82, Phase 2) ─────────────────
+
+class DividendEvent(Base):
+    """Un dividende daté : exercice d'origine ≠ année de
+    paiement (le DPS de l'exercice 2024 est voté et payé en
+    2025 — piège temporel du rapport expert). Un champ
+    générique écraserait cette sémantique, d'où la table
+    d'événements. source_kind dit d'où vient le chiffre :
+    'ago' (résolution d'affectation), 'rapport_gestion'
+    (proposition), 'variations_cp' (total versé, exercice
+    N-1), 'flux' (ligne du tableau de flux), 'detachement'
+    (avis Bourse, source externe future)."""
+    __tablename__ = "dividend_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), nullable=False
+    )
+    fiscal_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    dps_mad: Mapped[Optional[float]] = mapped_column(
+        Numeric(12, 4), nullable=True
+    )
+    total_mad: Mapped[Optional[float]] = mapped_column(
+        Numeric(20, 2), nullable=True
+    )
+    payment_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    detachment_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    source_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    source_page: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    report_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("reports.id", ondelete="SET NULL"), nullable=True
+    )
+    confidence: Mapped[float] = mapped_column(
+        Float, default=0.5, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    company: Mapped["Company"] = relationship()
+    report: Mapped[Optional["Report"]] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "fiscal_year", "source_kind",
+                         name="uq_dividend_event"),
+        Index("ix_dividend_company_year", "company_id", "fiscal_year"),
+    )
+
+
+class SharesOutstanding(Base):
+    """Nombre d'actions par société-année (Étape 82) : fin
+    d'exercice, moyenne pondérée (IAS 33, le dénominateur du
+    BPA), autodétenues, nominal. Série temporelle propre :
+    augmentations de capital et rachats la font bouger."""
+    __tablename__ = "shares_outstanding"
+
+    company_id: Mapped[int] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    year: Mapped[int] = mapped_column(Integer, primary_key=True)
+    shares_end: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True
+    )
+    shares_weighted_avg: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True
+    )
+    treasury_shares: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True
+    )
+    nominal_mad: Mapped[Optional[float]] = mapped_column(
+        Numeric(12, 4), nullable=True
+    )
+    source_page: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    report_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("reports.id", ondelete="SET NULL"), nullable=True
+    )
+    confidence: Mapped[float] = mapped_column(
+        Float, default=0.5, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    company: Mapped["Company"] = relationship()
+    report: Mapped[Optional["Report"]] = relationship()
 
 
 # ── Income Statement ──────────────────────────────────────────────────────────

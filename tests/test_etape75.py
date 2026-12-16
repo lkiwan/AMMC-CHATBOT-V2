@@ -226,9 +226,10 @@ class TestSubScopeLabels:
             "Chiffre d'affaires trimestriel") is None
         assert normalize_metric_name(
             "Résultat net semestriel") is None
-        # Le BPA n'est pas le résultat net.
+        # Le BPA n'est pas le résultat net : depuis l'Étape
+        # 82 il a sa propre grandeur, jamais net_income.
         assert normalize_metric_name(
-            "Résultat net par action") is None
+            "Résultat net par action") == "earnings_per_share"
         assert normalize_metric_name(
             "Croissance du chiffre d'affaires") is None
 
