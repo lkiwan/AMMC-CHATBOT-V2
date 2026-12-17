@@ -442,7 +442,10 @@ def _ratio_value(db, company, num_candidates, den_candidates, year,
             ca_row = da._best_rows(
                 db, company, "current_assets").get(year)
             ca = da.row_mad(ca_row) if ca_row is not None else None
-        if not _circulant_coherent(db, company, year, ca, cl):
+        if not _circulant_coherent(
+                db, company, year, ca, cl,
+                scope=_scope_of(den) if cl is not None
+                else _scope_of(num)):
             return None
     value = num_mad / den_mad
     if fmt == "bp":
@@ -1033,17 +1036,32 @@ def _pick_same_scope(db, company, metrics, year):
     return None
 
 
-def _total_mad(db, company, metric, year):
-    row = da._best_rows(db, company, metric).get(year)
+def _total_mad(db, company, metric, year, scope=None):
+    """Montant MAD de la meilleure ligne d'un indicateur.
+    Étape 89 : quand le scope de la masse contrôlée est
+    déclaré, l'ancre/détail doit venir du même périmètre
+    (ou « inconnu » hérité) — une ligne sociale ne
+    corrobore pas une masse consolidée, et un chiffre
+    d'affaires social ne juge pas un passif consolidé."""
+    if scope and scope != "inconnu":
+        rows = [
+            r for r in da._metric_rows(db, company, metric)
+            if _scope_of(r) in (scope, "inconnu")
+        ]
+        row = da._best_from_rows(db, company, metric,
+                                 rows).get(year)
+    else:
+        row = da._best_rows(db, company, metric).get(year)
     return da.row_mad(row) if row is not None else None
 
 
-def _detail_sum(db, company, year, names):
+def _detail_sum(db, company, year, names, scope=None):
     """(somme MAD, {nom: MAD}) des lignes de détail du
-    gabarit présentes et positives pour l'année."""
+    gabarit présentes et positives pour l'année, dans le
+    périmètre de la masse quand il est déclaré (Étape 89)."""
     found = {}
     for name in names:
-        mad = _total_mad(db, company, name, year)
+        mad = _total_mad(db, company, name, year, scope)
         if mad is not None and mad > 0:
             found[name] = mad
     return sum(found.values()), found
@@ -1063,7 +1081,7 @@ _CA_DETAIL = ("inventory", "trade_receivables",
 
 
 def _circulant_coherent(db, company, year, ca=None, cl=None,
-                        cash=None) -> bool:
+                        cash=None, scope=None) -> bool:
     """Étape 87 : les masses circulantes doivent tenir dans
     le bilan. Passif circulant > total passif ou > total
     actif, actif circulant > total actif, trésorerie >
@@ -1087,12 +1105,34 @@ def _circulant_coherent(db, company, year, ca=None, cl=None,
     au chiffre d'affaires, > 55 % du total bilan,
     > 2,5× l'actif circulant) : deux signaux sans
     corroboration par le détail = refus. Un seul signal
-    ne refuse jamais (avances clients du BTP, négoce)."""
-    ta = _total_mad(db, company, "total_assets", year)
-    tl = _total_mad(db, company, "total_liabilities", year)
-    equity = _total_mad(db, company, "equity", year)
-    nca = _total_mad(db, company, "non_current_assets", year)
-    ncl = _total_mad(db, company, "non_current_liabilities", year)
+    ne refuse jamais (avances clients du BTP, négoce).
+
+    Étape 89 : « bfr iam 2022 » servait TOUJOURS −28 734
+    (et liquidité 0,4×) après l'Étape 88. Lignes réelles
+    consolidées 2022 : CA 35 731, total actif 65 530,
+    capitaux propres 13 895, actif circulant 15 673,
+    passif circulant 42 535, fournisseurs 14 660 MMAD —
+    les trois signaux sonnent, mais le détail présent en
+    base dépassait 50 % de la masse (fournisseurs seuls
+    34 %, + autres lignes de détail) et la corroboration
+    faible annulait le refus ; les lignes de détail
+    étaient en outre cherchées sans filtre de scope, un
+    détail social pouvait corroborer une masse consolidée.
+    Correctifs : corroboration par paliers (≥ 3 signaux :
+    il faut un détail ≥ 80 % de la masse, ≥ 2 lignes dont
+    les fournisseurs ; 2 signaux : ≥ 50 % comme avant),
+    quatrième signal (passif circulant > 75 % du passif
+    hors capitaux propres — IAM : 82 %, alors que les
+    fournisseurs n'en font que 34 %), ancres et détail
+    cherchés dans le périmètre de la masse."""
+    ta = _total_mad(db, company, "total_assets", year, scope)
+    tl = _total_mad(db, company, "total_liabilities", year,
+                    scope)
+    equity = _total_mad(db, company, "equity", year, scope)
+    nca = _total_mad(db, company, "non_current_assets", year,
+                     scope)
+    ncl = _total_mad(db, company, "non_current_liabilities",
+                     year, scope)
     if ca is not None and cash is not None and cash > ca * 1.02:
         return False
     if ta:
@@ -1115,17 +1155,19 @@ def _circulant_coherent(db, company, year, ca=None, cl=None,
         return False
     # Étape 88 (1) : masse contre somme de ses détails.
     cl_detail = 0.0
+    cl_found = {}
     if cl is not None and cl > 0:
-        cl_detail, found = _detail_sum(db, company, year,
-                                       _CL_DETAIL)
-        if len(found) >= 2 and "trade_payables" in found:
+        cl_detail, cl_found = _detail_sum(db, company, year,
+                                          _CL_DETAIL, scope)
+        if len(cl_found) >= 2 and "trade_payables" in cl_found:
             if cl > 2.2 * cl_detail or cl_detail > cl * 1.02:
                 return False
     if ca is not None and ca > 0:
         ca_detail, found = _detail_sum(db, company, year,
-                                       _CA_DETAIL)
+                                       _CA_DETAIL, scope)
         if "trade_receivables" not in found:
-            extra = _total_mad(db, company, "receivables", year)
+            extra = _total_mad(db, company, "receivables",
+                               year, scope)
             if extra is not None and extra > 0:
                 found["receivables"] = extra
                 ca_detail += extra
@@ -1134,9 +1176,11 @@ def _circulant_coherent(db, company, year, ca=None, cl=None,
                                 "receivables" in found):
             if ca > 2.2 * ca_detail or ca_detail > ca * 1.02:
                 return False
-    # Étape 88 (2) : signaux d'échelle du passif circulant.
+    # Étape 88 (2) + 89 : signaux d'échelle du passif
+    # circulant, corroboration par paliers.
     if cl is not None and cl > 0:
-        revenue = _total_mad(db, company, "revenue", year)
+        revenue = _total_mad(db, company, "revenue", year,
+                             scope)
         signals = 0
         if revenue and cl > revenue:
             signals += 1
@@ -1144,9 +1188,21 @@ def _circulant_coherent(db, company, year, ca=None, cl=None,
             signals += 1
         if ca and cl > 2.5 * ca:
             signals += 1
-        # Le détail corrobore la masse : pas de refus.
-        corroborated = cl_detail >= 0.5 * cl
-        if signals >= 2 and not corroborated:
+        if ta and equity and ta > equity and \
+                cl > 0.75 * (ta - equity):
+            # Le circulant écrase tout le passif hors
+            # capitaux propres : soit la société n'a quasi
+            # aucune dette longue (négoce — ses fournisseurs
+            # dominent alors le détail), soit la masse est
+            # un total mal étiqueté (IAM 2022 : 82 %).
+            signals += 1
+        weak = cl_detail >= 0.5 * cl
+        strong = (cl_detail >= 0.8 * cl
+                  and len(cl_found) >= 2
+                  and "trade_payables" in cl_found)
+        if signals >= 3 and not strong:
+            return False
+        if signals == 2 and not weak:
             return False
     return True
 
@@ -1178,7 +1234,10 @@ def _bfr_value(db, company, year):
         ca = picked["current_assets"][1]
         cash = picked["cash"][1]
         cl = picked["current_liabilities"][1]
-        if _circulant_coherent(db, company, year, ca, cl, cash):
+        if _circulant_coherent(
+                db, company, year, ca, cl, cash,
+                scope=_scope_of(
+                    picked["current_liabilities"][0])):
             detail = (
                 f"({_fmt_row(picked['current_assets'][0])} − "
                 f"{_fmt_row(picked['cash'][0])}) − "
@@ -1213,8 +1272,10 @@ def _bfr_value(db, company, year):
             cl_rows = [got[m][0] for m in metrics]
             break
         if cl is not None and ca > 0 and cl > 0 and \
-                _circulant_coherent(db, company, year, ca, cl,
-                                    cash):
+                _circulant_coherent(
+                    db, company, year, ca, cl, cash,
+                    scope=_scope_of(cl_rows[0])
+                    if cl_rows else None):
             detail = (
                 f"actif circulant dérivé (total actif − actif "
                 f"non courant), passif circulant dérivé "
