@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .registry import NEVER_NEGATIVE, sign_convention_of
 from .vocabulary import value_to_mad
 
 _TOLERANCE = 0.005  # 0,5 %
@@ -72,6 +73,38 @@ def _close(a: float, b: float, rounding_mad: float = 0.0) -> bool:
 def _pct(a: float, b: float) -> float:
     base = max(abs(a), abs(b))
     return round(abs(a - b) / base * 100, 3) if base else 0.0
+
+
+def check_signs(metrics) -> int:
+    """Étape 93 : quarantaine de signe. Une valeur négative
+    sur un champ « positif » (CA, total actif, dépôts…) ou
+    « magnitude » (charge stockée en positif) est une erreur
+    de lecture ou une convention non appliquée. On stocke
+    marqué (quarantaine, raison « signe: … »), jamais servi,
+    et on ne RETOURNE JAMAIS le signe en silence : les
+    parenthèses d'un état ne veulent pas dire la même chose
+    partout (charge au CPC, sortie au flux, variation en
+    annexe). Les champs signés (résultats, flux, capitaux
+    propres…) ne sont pas touchés. Rend le nombre marqué."""
+    marked = 0
+    for m in metrics:
+        if m.value is None or float(m.value) >= 0:
+            continue
+        if m.normalized_name not in NEVER_NEGATIVE:
+            continue
+        reason = (
+            f"signe: {m.normalized_name} négatif "
+            f"({m.value} {m.unit or 'unité inconnue'}) alors que "
+            f"la convention du champ est "
+            f"« {sign_convention_of(m.normalized_name)} »"
+        )
+        m.quarantined = True
+        m.quarantine_reason = (
+            f"{m.quarantine_reason} ; {reason}"
+            if getattr(m, "quarantine_reason", None) else reason
+        )
+        marked += 1
+    return marked
 
 
 def check_identities(metrics) -> IdentityReport:

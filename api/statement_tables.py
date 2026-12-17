@@ -579,6 +579,15 @@ def _render_report(spec: dict, company: Company, report: Report,
     if _is_wrong_year_statement(spec, company, report,
                                 statement, db):
         return None
+    # Étape 93 : les tables larges contournent _sane_rows —
+    # même garde de signe ici. Une ligne négative sur un
+    # champ « positif »/« magnitude » du registre est une
+    # erreur de lecture, retirée du tableau (les champs
+    # signés — résultats, flux, capitaux propres — gardent
+    # leur signe, c'est une information).
+    from extraction.registry import NEVER_NEGATIVE
+    _wide_alias = {"cost_of_revenue": "cost_of_sales",
+                   "minority_interests_bs": "minority_interests"}
     rows = [
         (label, getattr(statement, attr))
         for attr, label in spec["fields"]
@@ -586,6 +595,10 @@ def _render_report(spec: dict, company: Company, report: Report,
         # fantôme d'extraction (batterie : bilan IAM 2024
         # affichait « Créances 0, Trésorerie 0 »).
         if getattr(statement, attr) not in (None, 0)
+        and not (
+            float(getattr(statement, attr)) < 0
+            and _wide_alias.get(attr, attr) in NEVER_NEGATIVE
+        )
     ]
     if len(rows) < _MIN_ROWS:
         return None

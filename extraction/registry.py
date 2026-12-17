@@ -121,54 +121,104 @@ _QUESTION_ALIASES: dict[str, tuple[str, ...]] = {
     "dividends": ("dividende", "dividendes", "dividend"),
 }
 
-# Grandeurs structurellement positives : une ligne négative
-# y est une erreur de lecture (ligne de variation, signe de
-# colonne — cas CIH PNB −746 650 KMAD, Étape 80). Le serving
-# (api/direct_answers._POSITIVE_METRICS) doit rester égal à
-# cet ensemble ; un test le vérifie pour empêcher la dérive.
-STRUCTURALLY_POSITIVE: frozenset[str] = frozenset({
-    "revenue", "net_banking_income", "total_assets",
-    "current_assets", "non_current_assets", "equity",
-    "share_capital", "total_liabilities",
-    "current_liabilities", "non_current_liabilities",
-    "inventory", "receivables",
-    # Étape 82 (gabarit banque) : postes de bilan et charges
-    # stockées en magnitude — un négatif y est une erreur de
-    # lecture, comme le PNB négatif CIH de l'Étape 80.
-    "cash_central_banks", "financial_assets_fvtpl",
-    "financial_assets_fvoci", "interbank_loans",
-    "customer_loans", "financial_assets_amortized_cost",
-    "equity_method_investments", "investment_property",
-    "tangible_fixed_assets", "intangible_fixed_assets",
-    "goodwill", "interbank_debt", "customer_deposits",
-    "debt_securities_issued", "bank_provisions",
-    "subordinated_debt", "general_operating_expenses",
-    "cost_of_risk",
-    # Étape 85 (gabarits PCG / IFRS industriel) : postes de
-    # bilan et charges en magnitude. Les RÉSULTATS (courant,
-    # non courant, EBE, valeur ajoutée, marge commerciale,
-    # CAF) peuvent être négatifs : pas dans l'ensemble.
-    "non_value_fixed_assets", "financial_fixed_assets",
-    "trade_receivables", "marketable_securities",
-    "permanent_financing", "quasi_equity", "financing_debt",
-    "provisions_noncurrent", "provisions_current",
-    "trade_payables", "customer_advances",
-    "other_current_liabilities", "cash_overdrafts",
-    "sales_merchandise", "sales_goods_services",
-    "operating_revenue_total", "operating_subsidies",
-    "other_operating_income", "operating_reversals",
+# ── Convention de signe (Étape 93) ────────────────────────────
+# Chaque champ porte UNE convention, auditée champ par champ :
+# - "positif"   : grandeur structurellement positive (CA, PNB,
+#   total actif/passif, dépôts, stocks, créances, dettes,
+#   capital…). Une ligne négative y est une erreur de lecture
+#   (ligne de variation, signe de colonne, parenthèses d'une
+#   autre section — cas CIH PNB −746 650 KMAD, Étape 80).
+# - "magnitude" : charge/dépense imprimée souvent négative
+#   (parenthèses) mais STOCKÉE en positif (convention des
+#   gabarits, Étapes 82/85 : TEMPLATE_EXPENSE_FIELDS retourne
+#   le signe à l'extraction). Un négatif stocké = convention
+#   non appliquée ou erreur de lecture.
+# - "signe"     : peut légitimement être négatif (résultats,
+#   flux, marges, OCI, réserves, capitaux propres d'une
+#   société en difficulté, impôt en crédit, dividende/capex
+#   lus en sortie de flux…). Le signe y est une information,
+#   jamais « corrigé ».
+# Serving : une ligne négative "positif"/"magnitude" n'est
+# jamais servie en déterministe (api/direct_answers._sane_rows).
+# Extraction : elle part en quarantaine (raison "signe"),
+# jamais retournée en silence — les parenthèses ne veulent
+# pas dire la même chose dans tous les états.
+SIGN_POSITIVE = "positif"
+SIGN_MAGNITUDE = "magnitude"
+SIGN_SIGNED = "signe"
+
+_STORED_POSITIVE_MAGNITUDE: frozenset[str] = frozenset({
+    # Banque (BANK_EXPENSE_FIELDS) + PCG/IFRS industriel
+    # (TEMPLATE_EXPENSE_FIELDS) : l'extraction retourne déjà
+    # ces charges imprimées négatives en magnitude positive.
+    "interest_expense", "fee_expense", "other_activity_expense",
+    "general_operating_expenses", "personnel_expenses",
+    "depreciation_amortization", "cost_of_risk",
     "merchandise_purchases_resold", "materials_consumed",
     "other_external_expenses", "taxes_duties",
     "other_operating_expenses", "operating_expenses_total",
-    "financial_income", "financial_expenses",
-    "noncurrent_income", "noncurrent_expenses",
-    "right_of_use_assets", "other_noncurrent_financial_assets",
-    "other_current_assets", "noncurrent_financial_debt",
-    "lease_liabilities_noncurrent", "lease_liabilities_current",
-    "employee_benefit_liabilities", "current_financial_debt",
+    "financial_expenses", "noncurrent_expenses",
     "cost_of_sales", "selling_expenses", "admin_expenses",
     "rd_expenses", "net_finance_cost",
 })
+
+_CAN_BE_NEGATIVE: frozenset[str] = frozenset({
+    # Résultats et soldes intermédiaires
+    "gross_profit", "operating_income", "ebitda", "ebe",
+    "finance_result", "profit_before_tax", "net_income",
+    "net_income_group_share", "gross_operating_income",
+    "current_operating_income", "current_result",
+    "noncurrent_result", "commercial_margin", "value_added",
+    "comprehensive_income", "other_comprehensive_income",
+    "oci_equity", "oci_group", "oci_minority",
+    "net_fees", "gains_fvtpl", "gains_fvoci",
+    "gains_other_assets", "equity_method_income",
+    "goodwill_value_change", "other_operating_net",
+    "other_noncurrent_net", "other_financial_net",
+    "inventory_variation_products", "earnings_per_share",
+    # Impôt : un crédit d'impôt est un produit, signé.
+    "income_tax",
+    # Capitaux propres et réserves : négatifs possibles
+    # (report à nouveau débiteur, société en difficulté).
+    # Étape 93 : "equity" sort de l'ensemble positif — servir
+    # des capitaux propres négatifs vrais vaut mieux que les
+    # cacher ; l'audit SQL les liste pour vérification.
+    "equity", "capital_related_reserves",
+    "consolidated_reserves", "consolidated_reserves_group",
+    "consolidated_reserves_minority", "minority_interests",
+    "hedging_revaluation_assets",
+    "hedging_revaluation_liabilities",
+    # Flux et sorties de flux signées (dividende/capex lus
+    # dans le tableau de flux sont des sorties négatives ;
+    # le serving dividende prend la magnitude à l'affichage).
+    "operating_cash_flow", "investing_cash_flow",
+    "financing_cash_flow", "net_change_in_cash",
+    "free_cash_flow", "caf", "capex", "dividends",
+})
+
+# Tout le reste est structurellement positif : postes de
+# bilan (actif/passif), produits, masses, dividendes par
+# action… La classification est EXHAUSTIVE par construction
+# (défaut "positif") et un test vérifie que les trois
+# ensembles partitionnent les 151 champs sans recouvrement —
+# un nouveau champ doit être classé explicitement s'il peut
+# être négatif ou si c'est une charge en magnitude.
+def sign_convention_of(name: str) -> str:
+    if name in _STORED_POSITIVE_MAGNITUDE:
+        return SIGN_MAGNITUDE
+    if name in _CAN_BE_NEGATIVE:
+        return SIGN_SIGNED
+    return SIGN_POSITIVE
+
+
+# Grandeurs qui ne doivent JAMAIS être servies négatives
+# ("positif" + "magnitude"). Le serving
+# (api/direct_answers._POSITIVE_METRICS) relit cet ensemble
+# tel quel ; un test vérifie l'égalité anti-dérive.
+# STRUCTURALLY_POSITIVE / NEVER_NEGATIVE sont calculés plus
+# bas, après les gabarits (ils référencent leurs champs).
+STORED_POSITIVE_MAGNITUDE = _STORED_POSITIVE_MAGNITUDE
+CAN_BE_NEGATIVE = _CAN_BE_NEGATIVE
 
 
 @dataclass(frozen=True)
@@ -184,6 +234,7 @@ class Field:
     aliases_extract: tuple[str, ...] = ()
     aliases_question: tuple[str, ...] = ()
     structurally_positive: bool = False
+    sign_convention: str = SIGN_POSITIVE  # Étape 93
     kind: str = "detail"  # total | detail | dont (gabarits, phases suivantes)
     frameworks: tuple[str, ...] = ()  # vide = tous cadres (phase 0)
     unit_family: str = "monnaie"  # monnaie | pourcent | nombre | par_action
@@ -478,6 +529,17 @@ def _all_aliases(name: str, *alias_dicts) -> tuple[str, ...]:
     return tuple(seen)
 
 
+STRUCTURALLY_POSITIVE: frozenset[str] = frozenset(
+    name for name in (
+        set(METRIC_ALIASES) | set(BANK_METRIC_ALIASES)
+        | set(_PCG_FIELD_SPECS) | set(_IFRS_IND_FIELD_SPECS)
+    )
+    if sign_convention_of(name) != SIGN_SIGNED
+)
+# Alias explicite Étape 93 (même ensemble, nom parlant).
+NEVER_NEGATIVE = STRUCTURALLY_POSITIVE
+
+
 def _build_fields() -> dict[str, Field]:
     fields: dict[str, Field] = {}
     for name, aliases in METRIC_ALIASES.items():
@@ -491,6 +553,7 @@ def _build_fields() -> dict[str, Field]:
                 IFRS_IND_METRIC_ALIASES),
             aliases_question=_QUESTION_ALIASES.get(name, ()),
             structurally_positive=name in STRUCTURALLY_POSITIVE,
+            sign_convention=sign_convention_of(name),
             unit_family=(
                 "par_action" if name == "dividend_per_share" else "monnaie"
             ),
@@ -509,6 +572,7 @@ def _build_fields() -> dict[str, Field]:
                 IFRS_IND_METRIC_ALIASES),
             aliases_question=q_aliases,
             structurally_positive=name in STRUCTURALLY_POSITIVE,
+            sign_convention=sign_convention_of(name),
             kind=kind,
             frameworks=_frameworks_of(name, ("ifrs_banque",)),
             unit_family=(
@@ -535,6 +599,7 @@ def _build_fields() -> dict[str, Field]:
                     IFRS_IND_METRIC_ALIASES),
                 aliases_question=q_aliases,
                 structurally_positive=name in STRUCTURALLY_POSITIVE,
+            sign_convention=sign_convention_of(name),
                 kind=kind,
                 frameworks=_frameworks_of(name, (base_framework,)),
                 parent_field=parent,

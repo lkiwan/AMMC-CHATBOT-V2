@@ -46,7 +46,7 @@ from .dividends_shares import (
     ExtractedDividend, ExtractedShares,
     extract_dividends_from_text, extract_shares_from_text,
 )
-from .identities import IdentityReport, check_identities
+from .identities import IdentityReport, check_identities, check_signs
 from .registry import BANK_TEMPLATE, IFRS_IND_TEMPLATE, PCG_TEMPLATE
 from .table_analyzer import MetricCell, analyze_table, remap_dont_line
 from .validator import (
@@ -766,7 +766,18 @@ class FinancialExtractor:
         # Étape 82 : identités de contrôle par état — un
         # bilan/CPC qui ne boucle pas part en quarantaine
         # (stocké marqué, jamais servi, jamais réparé).
-        identity_report = check_identities(metrics)
+        # Étape 93 : quarantaine de signe AVANT les identités
+        # (une ligne au signe impossible ne doit ni être
+        # servie ni faire échouer une identité saine).
+        sign_marked = check_signs(metrics)
+        if sign_marked:
+            logger.warning(
+                "Étape 93 : %d ligne(s) en quarantaine de signe",
+                sign_marked)
+        identity_report = check_identities(
+            [m for m in metrics
+             if not (getattr(m, "quarantined", False)
+                     and "signe:" in (m.quarantine_reason or ""))])
         for failure in identity_report.failures:
             logger.warning(
                 "Étape 82 : identité %s cassée (%s, %s) — "

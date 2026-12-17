@@ -489,9 +489,8 @@ _MAX_PLAUSIBLE_MAD = 5e12
 # 2024 » = −12,1 % parce qu'une ligne PNB à −746 650 KMAD
 # avait gagné l'arbitrage sur le vrai PNB. La ligne négative
 # perd contre une sœur positive de la même année ; seule,
-# elle reste servie pour l'indicateur lui-même (dire ce qui
-# est stocké), mais les ratios refuseront le dénominateur
-# négatif (api/ratios.py).
+# elle restait servie seule jusqu'à l'Étape 93, qui la
+# refuse désormais toujours (voir _sane_rows).
 # Étape 82 : l'ensemble vit dans le registre (une vérité) ;
 # le serving le relit tel quel.
 from extraction.registry import STRUCTURALLY_POSITIVE as _POSITIVE_METRICS
@@ -525,15 +524,23 @@ def _sane_rows(rows, metric=None):
         r for r in sane
         if r.value or r.year not in years_with_value
     ]
-    if metric in _POSITIVE_METRICS:
-        years_positive = {
-            r.year for r in sane if r.value and float(r.value) > 0
-        }
-        sane = [
-            r for r in sane
-            if not (r.value and float(r.value) < 0)
-            or r.year not in years_positive
-        ]
+    # Étape 93 : une ligne négative sur un champ « positif »
+    # ou « magnitude » (registre, convention de signe) n'est
+    # JAMAIS servie — avant, seule une sœur positive la
+    # disqualifiait et, seule, elle était servie « pour dire
+    # ce qui est stocké ». Un chiffre au signe impossible est
+    # une erreur de lecture : la candidate suivante gagne,
+    # sinon absence honnête. Tous les chemins déterministes
+    # passent ici (indicateur, état gabarit, ratio, jugement,
+    # classement via _best_rows/_best_rows_many).
+    sane = [
+        r for r in sane
+        if not (
+            r.value and float(r.value) < 0
+            and (metric or r.normalized_metric_name)
+            in _POSITIVE_METRICS
+        )
+    ]
     return sane
 
 
