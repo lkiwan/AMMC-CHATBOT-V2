@@ -78,6 +78,15 @@ class MetricCategory(str, enum.Enum):
     CASH_FLOW = "cash_flow"
     RATIO = "ratio"
     BANKING = "banking"
+    # Étape 86 : les champs de gabarit (banque/PCG/IFRS,
+    # Étapes 82/85) sont écrits avec la catégorie
+    # « template » par le vocabulaire. Sans cette valeur,
+    # SQLAlchemy levait LookupError à la LECTURE de toute
+    # ligne de gabarit (« bilan iam 2024 », « dettes
+    # fournisseurs cosumar 2024 » tombaient dans le LLM).
+    # Colonne VARCHAR : aucune migration, les lignes déjà
+    # en base redeviennent lisibles au déploiement.
+    TEMPLATE = "template"
     OTHER = "other"
 
 

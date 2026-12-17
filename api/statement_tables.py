@@ -265,9 +265,22 @@ def statement_answer(question: str, company_normalized: str | None,
         return None
     try:
         return _build_answer(spec, company_normalized, _wanted_year(year))
-    except Exception as exc:  # base éteinte, table absente, etc.
+    except Exception as exc:
+        # Étape 86 : état reconnu + société nommée = jamais
+        # de chute dans le LLM (cas réel batterie Étape 85 :
+        # LookupError enum « template », bilan/CPC servis en
+        # refus du modèle). Absence honnête déterministe.
         print(f"[mode tableau] indisponible ({type(exc).__name__}: {exc})")
-        return None
+        wanted = _wanted_year(year)
+        when = f" ({wanted})" if wanted else ""
+        return (
+            f"**{spec['title']}{when} : non disponible dans la "
+            f"base structurée pour le moment.**\n\n"
+            f"L'état n'a pas pu être lu en base structurée. "
+            f"Réessayez dans un instant, ou demandez un "
+            f"indicateur précis de cette société.",
+            [],
+        )
 
 
 # ── Rendu gabarit (Étape 82 banque, Étape 85 PCG/IFRS) ───────
@@ -316,6 +329,15 @@ def _render_template(spec, company, year, db):
     from extraction.registry import FIELDS, TEMPLATES
 
     sections = _TEMPLATE_SECTIONS[spec["kind"]]
+    # Étape 86 : UNE requête pour tous les champs des trois
+    # gabarits (avant : un _best_rows par champ, ~180
+    # requêtes + N+1 rapports par bilan demandé).
+    all_fields = list(dict.fromkeys(
+        name for template in TEMPLATES.values() for name in template
+        if FIELDS[name].statement in sections
+        or name in _TEMPLATE_COMMON[spec["kind"]]
+    ))
+    picked = da._best_rows_many(db, company, all_fields)
     best = None  # (champs spécifiques, nom gabarit, lignes)
     for template_name, template in TEMPLATES.items():
         framework = _TEMPLATE_FRAMEWORK[template_name]
@@ -324,13 +346,11 @@ def _render_template(spec, company, year, db):
             if FIELDS[name].statement in sections
             or name in _TEMPLATE_COMMON[spec["kind"]]
         ]
-        # Dédoublonne en gardant l'ordre d'impression
-        # (minoritaires bilan + CPC dans le gabarit IFRS).
         fields = list(dict.fromkeys(fields))
         rows = []
         specific_filled = 0
         for name in fields:
-            row = da._best_rows(db, company, name).get(year)
+            row = picked.get(name, {}).get(year)
             if row is None:
                 continue
             mad = da.row_mad(row)
@@ -383,9 +403,11 @@ def _render_from_metrics(spec, company, year, db):
     quarantaine et magnitudes absurdes exclues, ≥ 3 lignes."""
     from api import direct_answers as da
 
+    picked = da._best_rows_many(
+        db, company, [name for name, _l in spec["fields"]])
     rows = []
     for name, label in spec["fields"]:
-        row = da._best_rows(db, company, name).get(year)
+        row = picked.get(name, {}).get(year)
         if row is None:
             continue
         mad = da.row_mad(row)
@@ -479,12 +501,30 @@ def _statement_absent(spec, company, reports, wanted, db):
     extraits (cas réel : « bilan iam 2025 » recevait un refus
     citant quatre pages, alors que la détection avait bien
     reconnu la demande). Les années disponibles sont nommées."""
-    available = sorted({
+    # Étape 86 : années disponibles SANS rendre chaque état
+    # (avant : rendu complet × ~5 rapports × 3 chemins, des
+    # centaines de requêtes pour une absence). Table large
+    # présente, ou ≥ 3 lignes métriques de l'état, en une
+    # requête groupée.
+    available = {
         r.year for r in reports
-        if _render_report(spec, company, r, db)
-        or _render_bank_template(spec, company, r.year, db)
-        or _render_from_metrics(spec, company, r.year, db)
-    })
+        if getattr(r, spec["relation"]) is not None
+    }
+    from sqlalchemy import func
+
+    names = [name for name, _l in spec["fields"]]
+    for yr, count in (
+        db.query(FinancialMetric.year, func.count())
+        .filter(
+            FinancialMetric.company_id == company.id,
+            FinancialMetric.normalized_metric_name.in_(names),
+            FinancialMetric.quarantined.is_(False),
+        )
+        .group_by(FinancialMetric.year).all()
+    ):
+        if count >= _MIN_ROWS:
+            available.add(yr)
+    available = sorted(available)
     title = spec["title"]
     if wanted is not None:
         head = (

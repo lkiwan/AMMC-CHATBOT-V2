@@ -586,6 +586,9 @@ _IFRS_IND_PAGE_MARKERS = (
     "passifs non courants",
     "passifs courants",
     "cout des ventes",
+    "cout des produits vendus",
+    "charges commerciales",
+    "frais generaux et administratifs",
     "resultat operationnel courant",
     "cout de l endettement financier",
     "produits des activites ordinaires",
@@ -936,9 +939,20 @@ class FinancialExtractor:
             self._framework = "ifrs_banque"
         if self._framework not in ("ifrs_banque", "pcec",
                                    "assurance"):
-            if _is_pcg_statement_page(page_text):
+            # Étape 86 : le cadre au PLUS de marqueurs gagne.
+            # Avant, PCG était testé d'abord : un CPC IFRS par
+            # fonction portant deux marqueurs PCG génériques
+            # (« charges d'exploitation », « résultat
+            # courant ») basculait en PCG, et ses champs
+            # propres (coût des ventes…) sortaient du gabarit
+            # autorisé — capture cost_of_sales = 0 au corpus.
+            pcg_hits = _page_marker_hits(
+                page_text, _PCG_PAGE_MARKERS)
+            ifrs_hits = _page_marker_hits(
+                page_text, _IFRS_IND_PAGE_MARKERS)
+            if pcg_hits >= 2 and pcg_hits > ifrs_hits:
                 self._framework = "pcg"
-            elif _is_ifrs_ind_statement_page(page_text):
+            elif ifrs_hits >= 2 and ifrs_hits >= pcg_hits:
                 self._framework = "ifrs_industriel"
         if bank_page or self._framework in ("ifrs_banque", "pcec"):
             allowed_fields = _BANK_ALLOWED_FIELDS

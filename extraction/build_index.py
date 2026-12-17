@@ -40,10 +40,23 @@ from .extract import extract, sanitize_stem
 # échecs (index_errors.json). Chaque paire load/save lit ou écrit
 # l'un d'eux ; fichier absent -> contenu vide, pas d'erreur.
 
+_META_CACHE: dict = {"mtime": None, "data": {}}
+
+
 def load_scraper_meta() -> dict[str, dict]:
-    if SCRAPER_META_JSON.exists():
-        return json.loads(SCRAPER_META_JSON.read_text(encoding="utf-8"))
-    return {}
+    # Étape 86 : cache par mtime — ce fichier était relu et
+    # re-parsé à CHAQUE source citée et chaque détection de
+    # société (plusieurs fois par question), sur un serveur
+    # 1 CPU. Le mtime invalide le cache si le scraper réécrit.
+    try:
+        mtime = SCRAPER_META_JSON.stat().st_mtime
+    except OSError:
+        return {}
+    if _META_CACHE["mtime"] != mtime:
+        _META_CACHE["data"] = json.loads(
+            SCRAPER_META_JSON.read_text(encoding="utf-8"))
+        _META_CACHE["mtime"] = mtime
+    return _META_CACHE["data"]
 
 
 def load_registry() -> list[dict]:

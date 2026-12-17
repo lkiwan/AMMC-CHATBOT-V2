@@ -81,9 +81,19 @@ def row_mad(row) -> float | None:
     l'extraction l'a converti à l'écriture (Étape 81),
     sinon conversion à la lecture (lignes héritées)."""
     stored = getattr(row, "value_mad", None)
+    converted = _to_mad(row.value, row.unit)
     if stored is not None:
-        return float(stored)
-    return _to_mad(row.value, row.unit)
+        stored = float(stored)
+        # Étape 86 : value_mad incohérent avec valeur×unité
+        # (facteur 1 000 d'écart — conversion à l'écriture
+        # ratée) : on recalcule depuis la valeur et l'unité
+        # imprimées, jamais l'inverse.
+        if converted is not None and converted != 0:
+            ratio = abs(stored / converted)
+            if ratio > 2 or ratio < 0.5:
+                return converted
+        return stored
+    return converted
 
 
 def format_mad_human(mad: float | None) -> str | None:
@@ -188,12 +198,32 @@ def _wanted_year(year) -> int | None:
 _SCOPE_RANK = {"consolide": 2, "inconnu": 1, "social": 0}
 
 
+def _report_years(db, report_ids) -> dict:
+    """{report_id: année} en UNE requête, cachée dans la
+    session (db.info). Étape 86 : _row_rank interrogeait la
+    base pour CHAQUE ligne candidate — le rendu gabarit
+    (180 champs × candidates) faisait des centaines de
+    requêtes par question sur le serveur 1 CPU."""
+    cache = db.info.setdefault("report_years", {})
+    missing = [i for i in set(report_ids) if i not in cache]
+    if missing:
+        for rid, year in (
+            db.query(Report.id, Report.year)
+            .filter(Report.id.in_(missing)).all()
+        ):
+            cache[rid] = year
+        for rid in missing:
+            cache.setdefault(rid, None)
+    return cache
+
+
 def _row_rank(db, row: FinancialMetric) -> tuple:
     """L'ordre de préférence entre deux lignes du même
     indicateur et de la même année : unité monétaire d'abord
     (Étape 28b), scope ensuite (Étape 81), confiance, puis
     rapport de l'année elle-même."""
-    own = 1 if _report_year(db, row) == row.year else 0
+    own = 1 if _report_years(db, [row.report_id]).get(
+        row.report_id) == row.year else 0
     money = 1 if (row.unit or "MAD").upper() in _UNIT_TO_MAD else 0
     scope = _SCOPE_RANK.get(getattr(row, "scope", None) or "inconnu", 1)
     return (money, scope, float(row.confidence), own)
@@ -211,6 +241,22 @@ def _metric_rows(db, company: Company, metric: str):
             FinancialMetric.confidence >= _MIN_CONFIDENCE,
             # Étape 82 : une ligne en quarantaine (état qui ne
             # boucle pas) n'est JAMAIS servie en déterministe.
+            FinancialMetric.quarantined.is_(False),
+        )
+        .all()
+    )
+
+
+def _metric_rows_many(db, company: Company, metrics):
+    """Toutes les lignes de PLUSIEURS indicateurs en une
+    requête (Étape 86, rendu gabarit)."""
+    return (
+        db.query(FinancialMetric)
+        .filter(
+            FinancialMetric.company_id == company.id,
+            FinancialMetric.normalized_metric_name.in_(list(metrics)),
+            FinancialMetric.value.isnot(None),
+            FinancialMetric.confidence >= _MIN_CONFIDENCE,
             FinancialMetric.quarantined.is_(False),
         )
         .all()
@@ -268,6 +314,17 @@ def _company_scale_mad(db, company: Company, year: int) -> float | None:
     pas d'un facteur 1 000 d'une année à l'autre. Le
     paramètre `year` est conservé pour les appelants ; il
     ne sert plus à choisir la valeur."""
+    import statistics
+
+    cache = db.info.setdefault("company_scale", {})
+    if company.id in cache:
+        return cache[company.id]
+    result = _company_scale_uncached(db, company)
+    cache[company.id] = result
+    return result
+
+
+def _company_scale_uncached(db, company: Company):
     import statistics
 
     for anchor_metric in _SCALE_ANCHOR_METRICS:
@@ -529,12 +586,9 @@ def _arbitrate_wrong_year(db, company, rows, best, metric=None):
     return best
 
 
-def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
-    """La meilleure ligne par année pour un indicateur : le
-    choix brut (_row_rank), puis l'arbitrage d'échelle de
-    l'Étape 51, le garde anti-doublon de l'Étape 52 et la
-    garde anti-colonne-comparative de l'Étape 85."""
-    rows = _sane_rows(_metric_rows(db, company, metric), metric)
+def _best_from_rows(db, company, metric, rows):
+    rows = _sane_rows(rows, metric)
+    _report_years(db, [r.report_id for r in rows])
     best: dict[int, FinancialMetric] = {}
     for row in rows:
         current = best.get(row.year)
@@ -545,9 +599,31 @@ def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
     return _arbitrate_wrong_year(db, company, rows, best, metric)
 
 
+def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
+    """La meilleure ligne par année pour un indicateur : le
+    choix brut (_row_rank), puis l'arbitrage d'échelle de
+    l'Étape 51, le garde anti-doublon de l'Étape 52 et la
+    garde anti-colonne-comparative de l'Étape 85."""
+    return _best_from_rows(
+        db, company, metric, _metric_rows(db, company, metric))
+
+
+def _best_rows_many(db, company: Company, metrics) -> dict:
+    """{indicateur: {année: ligne}} pour tout un gabarit en
+    UNE requête métriques (Étape 86) — même arbitrage que
+    _best_rows, champ par champ."""
+    metrics = list(dict.fromkeys(metrics))
+    by_metric: dict[str, list] = {m: [] for m in metrics}
+    for row in _metric_rows_many(db, company, metrics):
+        by_metric[row.normalized_metric_name].append(row)
+    return {
+        m: _best_from_rows(db, company, m, rows)
+        for m, rows in by_metric.items()
+    }
+
+
 def _report_year(db, row: FinancialMetric) -> int | None:
-    report = db.query(Report).filter(Report.id == row.report_id).first()
-    return report.year if report else None
+    return _report_years(db, [row.report_id]).get(row.report_id)
 
 
 def _source_for(db, company: Company, row: FinancialMetric) -> dict:
@@ -748,9 +824,23 @@ def metric_answer(
         return None
     try:
         return _build(company_normalized, metric, _wanted_year(year))
-    except Exception as exc:  # base éteinte, table absente, etc.
+    except Exception as exc:
+        # Étape 86 : indicateur reconnu + société nommée =
+        # jamais de chute dans le LLM, même si la base casse
+        # (cas réel : LookupError enum « template »). Absence
+        # honnête déterministe ; le log garde la cause.
         print(f"[réponse directe] indisponible ({type(exc).__name__}: {exc})")
-        return None
+        label = _label_for(metric, metric)
+        wanted = _wanted_year(year)
+        when = f" ({wanted})" if wanted else ""
+        return (
+            f"**{label}{when} : non disponible dans la base "
+            f"structurée pour le moment.**\n\n"
+            f"Le chiffre n'a pas pu être lu en base structurée. "
+            f"Réessayez dans un instant, ou demandez un autre "
+            f"indicateur de cette société.",
+            [],
+        )
 
 
 def _build(
@@ -864,9 +954,31 @@ def comparison_answer(
             mad2 = row_mad(r2)
             if mad1 is None or mad2 is None:
                 return None
+            # Étape 86 : un montant dérisoire devant l'échelle
+            # de SA société (< 0,01 % du total bilan/CA/PNB)
+            # est une unité mal lue (batterie Étape 85 : RN
+            # BMCI servi 0,9 MMAD, CIH 90,2 MMAD — ~1 000×
+            # trop petits), pas un résultat. Comparaison
+            # honnêtement refusée, jamais un tableau propre
+            # sur des échelles fausses.
+            for comp, mad in ((c1, mad1), (c2, mad2)):
+                anchor = _company_scale_mad(db, comp, wanted)
+                if anchor and abs(mad) < anchor * _DERISORY_FRACTION:
+                    label = _label_for(metric, metric)
+                    return (
+                        f"**{label} ({wanted}) — comparaison non "
+                        f"servable depuis la base structurée.**\n\n"
+                        f"Le chiffre stocké pour {comp.name} a une "
+                        f"échelle incohérente avec la taille de la "
+                        f"société (unité probablement mal lue à "
+                        f"l'extraction) : le comparer serait "
+                        f"trompeur. Vérifiez à la page source du "
+                        f"rapport {comp.name} {wanted}.",
+                        [s1, s2],
+                    )
             unit, divisor = _display_unit([mad1, mad2])
             lines = [
-                f"### {r1.metric_name} ({wanted}) — comparaison",
+                f"### {_label_for(metric, metric)} ({wanted}) — comparaison",
                 "",
                 f"| Société | Montant ({unit}) |",
                 "| --- | --- |",

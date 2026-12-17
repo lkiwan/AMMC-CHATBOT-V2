@@ -814,7 +814,10 @@ IFRS_IND_METRIC_ALIASES: dict[str, list[str]] = {
     # CPC par fonction
     "cost_of_sales": [
         "cout des ventes", "cout de revient des ventes",
-        "cost of sales",
+        "cout des produits vendus",
+        "cout de revient des produits vendus",
+        "cout des marchandises vendues",
+        "cost of sales", "cost of goods sold",
     ],
     "selling_expenses": [
         "charges commerciales", "frais de distribution",

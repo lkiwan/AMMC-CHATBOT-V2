@@ -710,6 +710,14 @@ def _bpa_payout_answer(question, company_normalized, year=None):
         return None
 
 
+class _AbsentCompany:
+    """Nom affichable quand la base casse avant la lecture
+    de la société (absence honnête Étape 86)."""
+
+    def __init__(self, normalized):
+        self.name = (normalized or "").replace("_", " ").upper()
+
+
 def ratio_answer(question, company_normalized, year=None):
     """Le point d'entrée, appelé par api/chat.py après le mode
     tableau et avant les réponses directes simples. Rend
@@ -833,9 +841,13 @@ def ratio_answer(question, company_normalized, year=None):
             return "\n".join(lines), sources
         finally:
             db.close()
-    except Exception as exc:  # base éteinte, table absente, etc.
+    except Exception as exc:
+        # Étape 86 : ratio reconnu + société nommée = absence
+        # honnête déterministe, jamais le LLM (même règle que
+        # tableau/indicateur ; cas « délai clients » Étape 85).
         print(f"[ratio] indisponible ({type(exc).__name__}: {exc})")
-        return None
+        return _ratio_absent(label, _AbsentCompany(company_normalized),
+                             wanted, [])
 
 
 def ratio_comparison_answer(question, year=None):
