@@ -1544,12 +1544,24 @@ def _dedup(text: str) -> str:
 
 
 def _offline_answer(hits: list[dict], exc: Exception) -> str:
-    lines = [
-        f"{h.get('report', '?')} · p.{h['page']} - {h['text'][:500]}" for h in hits[:3]
-    ]
+    """Étape 85 — le modèle est injoignable ou saturé
+    (rate-limit Groq vu en batterie Étape 83 : 18 réponses
+    étaient des dumps bruts d'extraits collés, illisibles et
+    trompeurs). On ne sert JAMAIS les chunks bruts : un
+    message propre, en français, qui dit ce qui s'est passé,
+    invite à réessayer, et propose une question précise que
+    la base structurée sait traiter sans le modèle. Les
+    sources récupérées restent attachées par l'appelant."""
     return (
-        f"[API LLM injoignable : {type(exc).__name__}] Donnees repondues depuis l'index local.\n"
-        + "\n".join(lines)
+        "**Le service de réponse est momentanément saturé.**\n\n"
+        "Votre question a bien été reçue et les rapports "
+        "pertinents ont été retrouvés (sources ci-dessous), "
+        "mais le modèle qui rédige la réponse ne répond pas "
+        "pour le moment. Réessayez dans une minute.\n\n"
+        "En attendant, les questions chiffrées précises "
+        "fonctionnent sans le modèle — par exemple : "
+        "« chiffre d'affaires COSUMAR 2024 », "
+        "« dividende IAM 2024 » ou « bilan ATW 2024 »."
     )
 
 # Note V2 : l'ancien bloc de lancement direct importait un module

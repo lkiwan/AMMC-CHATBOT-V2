@@ -153,7 +153,9 @@ def test_registry_covers_31_fields():
         assert f.category != "other" or name in (
             "dividend_per_share", "dividends")
         if name in METRIC_ALIASES:
-            assert f.aliases_extract == tuple(METRIC_ALIASES[name])
+            # Étape 85 : les alias de gabarit PCG/IFRS
+            # s'ajoutent aux alias communs, sans les retirer.
+            assert set(METRIC_ALIASES[name]) <= set(f.aliases_extract)
         assert f.aliases_question, name
     assert FIELDS["dividend_per_share"].unit_family == "par_action"
     assert REGISTRY_VERSION >= 1

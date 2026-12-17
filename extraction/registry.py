@@ -37,10 +37,12 @@ from extraction.vocabulary import (
     _CATEGORY_MAP,
     _STATEMENT_MAP,
     BANK_METRIC_ALIASES,
+    IFRS_IND_METRIC_ALIASES,
     METRIC_ALIASES,
+    PCG_METRIC_ALIASES,
 )
 
-REGISTRY_VERSION = 2
+REGISTRY_VERSION = 3
 
 # Libellés français propres, un par champ. C'est ce que
 # l'utilisateur lit dans les réponses ; le libellé brut du
@@ -87,7 +89,10 @@ _QUESTION_ALIASES: dict[str, tuple[str, ...]] = {
     "net_banking_income": ("pnb", "produit net bancaire"),
     "gross_profit": ("marge brute",),
     "operating_income": ("rex", "résultat d'exploitation"),
-    "ebitda": ("ebitda", "ebe"),
+    "ebitda": ("ebitda",),
+    # Étape 85 : « ebe » n'est plus un alias question de
+    # l'EBITDA — l'EBE PCG est son propre champ (expert :
+    # EBE ≠ EBITDA, les confondre est une faute).
     "finance_result": ("résultat financier",),
     "profit_before_tax": ("résultat avant impôt",),
     "income_tax": ("impôt", "is"),
@@ -139,6 +144,30 @@ STRUCTURALLY_POSITIVE: frozenset[str] = frozenset({
     "debt_securities_issued", "bank_provisions",
     "subordinated_debt", "general_operating_expenses",
     "cost_of_risk",
+    # Étape 85 (gabarits PCG / IFRS industriel) : postes de
+    # bilan et charges en magnitude. Les RÉSULTATS (courant,
+    # non courant, EBE, valeur ajoutée, marge commerciale,
+    # CAF) peuvent être négatifs : pas dans l'ensemble.
+    "non_value_fixed_assets", "financial_fixed_assets",
+    "trade_receivables", "marketable_securities",
+    "permanent_financing", "quasi_equity", "financing_debt",
+    "provisions_noncurrent", "provisions_current",
+    "trade_payables", "customer_advances",
+    "other_current_liabilities", "cash_overdrafts",
+    "sales_merchandise", "sales_goods_services",
+    "operating_revenue_total", "operating_subsidies",
+    "other_operating_income", "operating_reversals",
+    "merchandise_purchases_resold", "materials_consumed",
+    "other_external_expenses", "taxes_duties",
+    "other_operating_expenses", "operating_expenses_total",
+    "financial_income", "financial_expenses",
+    "noncurrent_income", "noncurrent_expenses",
+    "right_of_use_assets", "other_noncurrent_financial_assets",
+    "other_current_assets", "noncurrent_financial_debt",
+    "lease_liabilities_noncurrent", "lease_liabilities_current",
+    "employee_benefit_liabilities", "current_financial_debt",
+    "cost_of_sales", "selling_expenses", "admin_expenses",
+    "rd_expenses", "net_finance_cost",
 })
 
 
@@ -270,9 +299,183 @@ BANK_TEMPLATE: tuple[str, ...] = (
     "financing_cash_flow", "net_change_in_cash", "dividends",
 )
 
+# ── Gabarit PCG social (Étape 85, Phase 3) ────────────────────
+# nom -> (libellé FR, section, kind, parent, alias de question)
+# Alias d'extraction : vocabulary.PCG_METRIC_ALIASES. Les
+# champs partagés avec l'IFRS industriel (créances clients,
+# dettes fournisseurs, provisions…) sont définis ici une fois.
+_PCG_FIELD_SPECS: dict[str, tuple] = {
+    "non_value_fixed_assets": ("Immobilisations en non-valeurs", "bilan_actif", "detail", "non_current_assets", ("immobilisations en non-valeurs",)),
+    "financial_fixed_assets": ("Immobilisations financières", "bilan_actif", "detail", "non_current_assets", ("immobilisations financières",)),
+    "conversion_differences_assets": ("Écarts de conversion – actif", "bilan_actif", "detail", None, ("écarts de conversion actif",)),
+    "trade_receivables": ("Créances clients et comptes rattachés", "bilan_actif", "detail", "receivables", ("créances clients",)),
+    "marketable_securities": ("Titres et valeurs de placement", "bilan_actif", "detail", "current_assets", ("titres et valeurs de placement", "tvp")),
+    "permanent_financing": ("Financement permanent", "bilan_passif", "total", None, ("financement permanent",)),
+    "quasi_equity": ("Capitaux propres assimilés", "bilan_passif", "detail", "equity", ("capitaux propres assimilés",)),
+    "financing_debt": ("Dettes de financement", "bilan_passif", "detail", "permanent_financing", ("dettes de financement",)),
+    "provisions_noncurrent": ("Provisions durables pour risques et charges", "bilan_passif", "detail", None, ("provisions pour risques", "provisions durables")),
+    "conversion_differences_liabilities": ("Écarts de conversion – passif", "bilan_passif", "detail", None, ("écarts de conversion passif",)),
+    "trade_payables": ("Dettes fournisseurs et comptes rattachés", "bilan_passif", "detail", "current_liabilities", ("dettes fournisseurs",)),
+    "customer_advances": ("Avances et acomptes reçus des clients", "bilan_passif", "detail", "current_liabilities", ("avances clients", "avances et acomptes reçus")),
+    "other_current_liabilities": ("Autres dettes du passif circulant", "bilan_passif", "detail", "current_liabilities", ("autres dettes courantes",)),
+    "provisions_current": ("Autres provisions pour risques et charges", "bilan_passif", "detail", "current_liabilities", ("provisions courantes",)),
+    "cash_overdrafts": ("Trésorerie – passif (découverts)", "bilan_passif", "detail", None, ("trésorerie passif", "découverts")),
+    "sales_merchandise": ("Ventes de marchandises", "cpc_pcg", "detail", "revenue", ("ventes de marchandises",)),
+    "sales_goods_services": ("Ventes de biens et services produits", "cpc_pcg", "detail", "revenue", ("ventes de biens et services",)),
+    "inventory_variation_products": ("Variation de stocks de produits", "cpc_pcg", "detail", None, ("variation de stocks de produits",)),
+    "capitalized_production": ("Immobilisations produites", "cpc_pcg", "detail", None, ("immobilisations produites",)),
+    "operating_subsidies": ("Subventions d'exploitation", "cpc_pcg", "detail", None, ("subventions d'exploitation",)),
+    "other_operating_income": ("Autres produits d'exploitation", "cpc_pcg", "detail", None, ("autres produits d'exploitation",)),
+    "operating_reversals": ("Reprises d'exploitation", "cpc_pcg", "detail", None, ("reprises d'exploitation",)),
+    "operating_revenue_total": ("Produits d'exploitation (total)", "cpc_pcg", "total", None, ("produits d'exploitation",)),
+    "merchandise_purchases_resold": ("Achats revendus de marchandises", "cpc_pcg", "detail", None, ("achats revendus",)),
+    "materials_consumed": ("Achats consommés de matières et fournitures", "cpc_pcg", "detail", None, ("achats consommés",)),
+    "other_external_expenses": ("Autres charges externes", "cpc_pcg", "detail", None, ("charges externes",)),
+    "taxes_duties": ("Impôts et taxes", "cpc_pcg", "detail", None, ("impôts et taxes",)),
+    "other_operating_expenses": ("Autres charges d'exploitation", "cpc_pcg", "detail", None, ("autres charges d'exploitation",)),
+    "operating_expenses_total": ("Charges d'exploitation (total)", "cpc_pcg", "total", None, ("charges d'exploitation",)),
+    "financial_income": ("Produits financiers", "cpc_pcg", "detail", None, ("produits financiers",)),
+    "financial_expenses": ("Charges financières", "cpc_pcg", "detail", None, ("charges financières",)),
+    "current_result": ("Résultat courant", "cpc_pcg", "total", None, ("résultat courant",)),
+    "noncurrent_income": ("Produits non courants", "cpc_pcg", "detail", None, ("produits non courants",)),
+    "noncurrent_expenses": ("Charges non courantes", "cpc_pcg", "detail", None, ("charges non courantes",)),
+    "noncurrent_result": ("Résultat non courant", "cpc_pcg", "total", None, ("résultat non courant",)),
+    "commercial_margin": ("Marge commerciale (ESG)", "cpc_pcg", "total", None, ("marge commerciale",)),
+    "production_exercise": ("Production de l'exercice (ESG)", "cpc_pcg", "total", None, ("production de l'exercice",)),
+    "value_added": ("Valeur ajoutée (ESG)", "cpc_pcg", "total", None, ("valeur ajoutée",)),
+    "ebe": ("Excédent brut d'exploitation (EBE)", "cpc_pcg", "total", None, ("ebe", "excédent brut d'exploitation")),
+    "caf": ("Capacité d'autofinancement (CAF)", "flux", "total", None, ("caf", "capacité d'autofinancement")),
+}
+
+# Le gabarit PCG, ordre d'impression CGNC (bilan en masses,
+# CPC en liste, soldes ESG). Champs communs référencés.
+PCG_TEMPLATE: tuple[str, ...] = (
+    # Bilan actif
+    "non_value_fixed_assets", "intangible_fixed_assets",
+    "tangible_fixed_assets", "financial_fixed_assets",
+    "conversion_differences_assets", "non_current_assets",
+    "inventory", "receivables", "trade_receivables",
+    "marketable_securities", "current_assets", "cash",
+    "total_assets",
+    # Bilan passif
+    "permanent_financing", "equity", "share_capital",
+    "quasi_equity", "financing_debt", "provisions_noncurrent",
+    "conversion_differences_liabilities", "current_liabilities",
+    "trade_payables", "customer_advances",
+    "other_current_liabilities", "provisions_current",
+    "cash_overdrafts", "net_income", "total_liabilities",
+    # CPC
+    "sales_merchandise", "sales_goods_services", "revenue",
+    "inventory_variation_products", "capitalized_production",
+    "operating_subsidies", "other_operating_income",
+    "operating_reversals", "operating_revenue_total",
+    "merchandise_purchases_resold", "materials_consumed",
+    "other_external_expenses", "taxes_duties",
+    "personnel_expenses", "other_operating_expenses",
+    "depreciation_amortization", "operating_expenses_total",
+    "operating_income", "financial_income",
+    "financial_expenses", "finance_result", "current_result",
+    "noncurrent_income", "noncurrent_expenses",
+    "noncurrent_result", "profit_before_tax", "income_tax",
+    "net_income_group_share", "minority_interests",
+    # ESG + flux + dividende
+    "commercial_margin", "production_exercise", "value_added",
+    "ebe", "caf", "operating_cash_flow", "investing_cash_flow",
+    "financing_cash_flow", "net_change_in_cash", "dividends",
+)
+
+# ── Gabarit IFRS industriel (Étape 85, Phase 3) ───────────────
+_IFRS_IND_FIELD_SPECS: dict[str, tuple] = {
+    "right_of_use_assets": ("Droits d'utilisation (IFRS 16)", "bilan_actif", "detail", "non_current_assets", ("droits d'utilisation",)),
+    "other_noncurrent_financial_assets": ("Actifs financiers non courants", "bilan_actif", "detail", "non_current_assets", ("actifs financiers non courants",)),
+    "other_current_assets": ("Autres actifs courants", "bilan_actif", "detail", "current_assets", ("autres actifs courants",)),
+    "noncurrent_financial_debt": ("Dettes financières non courantes", "bilan_passif", "detail", "non_current_liabilities", ("dettes financières non courantes",)),
+    "lease_liabilities_noncurrent": ("Dettes locatives non courantes", "bilan_passif", "detail", "non_current_liabilities", ("dettes locatives",)),
+    "employee_benefit_liabilities": ("Engagements de retraite", "bilan_passif", "detail", "non_current_liabilities", ("engagements de retraite",)),
+    "current_financial_debt": ("Dettes financières courantes", "bilan_passif", "detail", "current_liabilities", ("dettes financières courantes",)),
+    "lease_liabilities_current": ("Dettes locatives courantes", "bilan_passif", "detail", "current_liabilities", ("dettes locatives courantes",)),
+    "cost_of_sales": ("Coût des ventes", "cpc_ifrs", "detail", None, ("coût des ventes",)),
+    "selling_expenses": ("Charges commerciales", "cpc_ifrs", "detail", None, ("charges commerciales",)),
+    "admin_expenses": ("Frais généraux et administratifs", "cpc_ifrs", "detail", None, ("frais généraux", "frais généraux et administratifs")),
+    "rd_expenses": ("Frais de recherche et développement", "cpc_ifrs", "detail", None, ("frais de recherche et développement", "r&d")),
+    "other_operating_net": ("Autres produits et charges opérationnels", "cpc_ifrs", "detail", None, ("autres produits et charges opérationnels",)),
+    "current_operating_income": ("Résultat opérationnel courant", "cpc_ifrs", "total", None, ("résultat opérationnel courant",)),
+    "other_noncurrent_net": ("Autres produits et charges non courants", "cpc_ifrs", "detail", None, ("autres produits et charges non courants",)),
+    "net_finance_cost": ("Coût de l'endettement financier net", "cpc_ifrs", "detail", None, ("coût de l'endettement", "coût de l'endettement financier net")),
+    "other_financial_net": ("Autres produits et charges financiers", "cpc_ifrs", "detail", None, ("autres produits et charges financiers",)),
+    "other_comprehensive_income": ("Autres éléments du résultat global (OCI)", "cpc_ifrs", "detail", None, ("autres éléments du résultat global",)),
+    "comprehensive_income": ("Résultat global", "cpc_ifrs", "total", None, ("résultat global",)),
+}
+
+IFRS_IND_TEMPLATE: tuple[str, ...] = (
+    # Bilan actif
+    "goodwill", "intangible_fixed_assets",
+    "tangible_fixed_assets", "right_of_use_assets",
+    "investment_property", "equity_method_investments",
+    "other_noncurrent_financial_assets", "deferred_tax_assets",
+    "non_current_assets", "inventory", "trade_receivables",
+    "other_current_assets", "cash", "current_assets",
+    "held_for_sale_assets", "total_assets",
+    # Bilan passif
+    "equity", "share_capital", "consolidated_reserves",
+    "oci_equity", "minority_interests",
+    "noncurrent_financial_debt", "lease_liabilities_noncurrent",
+    "provisions_noncurrent", "deferred_tax_liabilities",
+    "employee_benefit_liabilities", "non_current_liabilities",
+    "trade_payables", "current_financial_debt",
+    "lease_liabilities_current", "other_current_liabilities",
+    "provisions_current", "current_liabilities",
+    "total_liabilities",
+    # CPC par fonction
+    "revenue", "cost_of_sales", "gross_profit",
+    "selling_expenses", "admin_expenses", "rd_expenses",
+    "other_operating_net", "current_operating_income",
+    "other_noncurrent_net", "operating_income", "ebitda",
+    "net_finance_cost", "other_financial_net",
+    "equity_method_income", "profit_before_tax", "income_tax",
+    "net_income", "net_income_group_share",
+    "minority_interests", "earnings_per_share",
+    "other_comprehensive_income", "comprehensive_income",
+    # Flux + dividende
+    "operating_cash_flow", "investing_cash_flow",
+    "financing_cash_flow", "net_change_in_cash", "dividends",
+)
+
 TEMPLATES: dict[str, tuple[str, ...]] = {
     "banque_ifrs": BANK_TEMPLATE,
+    "pcg": PCG_TEMPLATE,
+    "ifrs_industriel": IFRS_IND_TEMPLATE,
 }
+
+
+def _templates_of(name: str) -> tuple[str, ...]:
+    return tuple(
+        tname for tname, template in TEMPLATES.items()
+        if name in template
+    )
+
+
+def _frameworks_of(name: str, base: tuple[str, ...]) -> tuple[str, ...]:
+    """Cadres où le champ est défini : un champ banque réutilisé
+    par le PCG/IFRS industriel (immobilisations corporelles,
+    charges de personnel…) porte les trois cadres — le rendu
+    gabarit compte les champs spécifiques par cadre."""
+    frameworks = list(base)
+    if name in PCG_TEMPLATE and "pcg" not in frameworks:
+        frameworks.append("pcg")
+    if name in IFRS_IND_TEMPLATE \
+            and "ifrs_industriel" not in frameworks:
+        frameworks.append("ifrs_industriel")
+    return tuple(frameworks)
+
+
+def _all_aliases(name: str, *alias_dicts) -> tuple[str, ...]:
+    seen: list[str] = []
+    for alias_dict in alias_dicts:
+        for alias in alias_dict.get(name, ()):
+            if alias not in seen:
+                seen.append(alias)
+    return tuple(seen)
 
 
 def _build_fields() -> dict[str, Field]:
@@ -283,38 +486,60 @@ def _build_fields() -> dict[str, Field]:
             label_fr=_LABELS_FR.get(name, name),
             category=_CATEGORY_MAP.get(name, "other"),
             statement=_STATEMENT_MAP.get(name, "other"),
-            aliases_extract=tuple(aliases),
+            aliases_extract=_all_aliases(
+                name, METRIC_ALIASES, PCG_METRIC_ALIASES,
+                IFRS_IND_METRIC_ALIASES),
             aliases_question=_QUESTION_ALIASES.get(name, ()),
             structurally_positive=name in STRUCTURALLY_POSITIVE,
             unit_family=(
                 "par_action" if name == "dividend_per_share" else "monnaie"
             ),
-            templates=(
-                ("banque_ifrs",) if name in BANK_TEMPLATE else ()
-            ),
+            templates=_templates_of(name),
         )
     # Étape 82 : les champs du gabarit banque.
-    for name, aliases in BANK_METRIC_ALIASES.items():
+    for name in BANK_METRIC_ALIASES:
         label, section, kind, parent, q_aliases = _BANK_FIELD_SPECS[name]
         fields[name] = Field(
             name=name,
             label_fr=label,
             category=_CATEGORY_MAP.get(name, "banking"),
             statement=section,
-            aliases_extract=tuple(aliases),
+            aliases_extract=_all_aliases(
+                name, BANK_METRIC_ALIASES, PCG_METRIC_ALIASES,
+                IFRS_IND_METRIC_ALIASES),
             aliases_question=q_aliases,
             structurally_positive=name in STRUCTURALLY_POSITIVE,
             kind=kind,
-            frameworks=("ifrs_banque",),
+            frameworks=_frameworks_of(name, ("ifrs_banque",)),
             unit_family=(
                 "par_action" if name == "earnings_per_share"
                 else "monnaie"
             ),
             parent_field=parent,
-            templates=(
-                ("banque_ifrs",) if name in BANK_TEMPLATE else ()
-            ),
+            templates=_templates_of(name),
         )
+    # Étape 85 : champs PCG (dont les partagés IFRS industriel)
+    # puis champs propres IFRS industriel.
+    for specs, base_framework in (
+            (_PCG_FIELD_SPECS, "pcg"),
+            (_IFRS_IND_FIELD_SPECS, "ifrs_industriel")):
+        for name, (label, section, kind, parent, q_aliases) \
+                in specs.items():
+            fields[name] = Field(
+                name=name,
+                label_fr=label,
+                category=_CATEGORY_MAP.get(name, "template"),
+                statement=section,
+                aliases_extract=_all_aliases(
+                    name, PCG_METRIC_ALIASES,
+                    IFRS_IND_METRIC_ALIASES),
+                aliases_question=q_aliases,
+                structurally_positive=name in STRUCTURALLY_POSITIVE,
+                kind=kind,
+                frameworks=_frameworks_of(name, (base_framework,)),
+                parent_field=parent,
+                templates=_templates_of(name),
+            )
     return fields
 
 

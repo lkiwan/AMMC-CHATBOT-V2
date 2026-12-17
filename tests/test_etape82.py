@@ -111,7 +111,8 @@ def _metric(company, report, name, value, year=2024, unit="KMAD",
 # ── 1. Registre ──────────────────────────────────────────────
 
 def test_registry_bank_fields_complete():
-    assert len(FIELDS) == 92
+    # Étape 85 : 92 + 59 champs PCG/IFRS industriel.
+    assert len(FIELDS) == 151
     assert len(BANK_METRIC_ALIASES) == 61
     assert len(BANK_TEMPLATE) == 61
     assert TEMPLATES["banque_ifrs"] == BANK_TEMPLATE
@@ -122,7 +123,9 @@ def test_registry_bank_fields_complete():
             assert field.label_fr and field.label_fr != name
             assert field.aliases_extract
             assert field.aliases_question, name
-            assert field.frameworks == ("ifrs_banque",)
+            # Étape 85 : un champ banque réutilisé par
+            # PCG/IFRS porte aussi ces cadres.
+            assert "ifrs_banque" in field.frameworks
             if field.kind == "dont":
                 assert field.parent_field in FIELDS, name
     # Les lignes clés du gabarit sont là.

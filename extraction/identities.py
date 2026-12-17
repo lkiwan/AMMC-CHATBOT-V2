@@ -292,6 +292,180 @@ def check_identities(metrics) -> IdentityReport:
                   ("minority_interests",), None, None,
                   ("RN = RNPG + minoritaires", ()))
 
+        # ── Étape 85 : identités PCG / IFRS industriel ──────
+        # Même sémantique Étape 83 : ingrédients seuls en
+        # quarantaine, le chiffre-titre (CA, RN, résultat
+        # d'exploitation) n'est pas incriminé par la cascade,
+        # scope inconnu jamais jugé (dans judge), sémantique
+        # ambiguë non jugée. Chaque identité n'est jugée que
+        # si TOUS ses ingrédients imprimés sont présents :
+        # une ligne absente (R&D non publiée…) = non jugeable,
+        # jamais un échec.
+        framework = key[1]
+
+        def cascade(name, ingredients, left, right, detail,
+                    tolerance=None):
+            if left is None or right is None:
+                judge(name, key, group, ingredients, None, None,
+                      (detail, ()))
+            else:
+                judge(name, key, group, ingredients, left, right,
+                      (detail, ingredients),
+                      tolerance=tolerance)
+
+        def total_of(*names):
+            values = [mad(group, n) for n in names]
+            if any(v is None for v in values):
+                return None
+            return sum(values)
+
+        # PCG bilan en masses : immobilisé + circulant (hors
+        # trésorerie) + trésorerie-actif = total actif. Gate :
+        # cadre PCG, ou champ PCG spécifique présent — en IFRS
+        # l'actif courant INCLUT la trésorerie, l'identité y
+        # serait fausse par construction.
+        pcg_evidence = framework == "pcg" or any(
+            n in group for n in (
+                "permanent_financing", "cash_overdrafts",
+                "quasi_equity", "non_value_fixed_assets"))
+        if pcg_evidence:
+            masses_actif = total_of(
+                "non_current_assets", "current_assets", "cash")
+            cascade(
+                "pcg_masses_actif",
+                ("non_current_assets", "current_assets", "cash"),
+                masses_actif, assets,
+                "actif immobilisé + circulant + trésorerie-actif "
+                "= total actif")
+            masses_passif = total_of(
+                "permanent_financing", "current_liabilities",
+                "cash_overdrafts")
+            cascade(
+                "pcg_masses_passif",
+                ("permanent_financing", "current_liabilities",
+                 "cash_overdrafts"),
+                masses_passif, liab,
+                "financement permanent + passif circulant + "
+                "trésorerie-passif = total passif")
+            # CPC PCG : la cascade normée.
+            prod_exp = mad(group, "operating_revenue_total")
+            charges_exp = mad(group, "operating_expenses_total")
+            cascade(
+                "pcg_produits_charges_exploitation",
+                ("operating_revenue_total",
+                 "operating_expenses_total"),
+                (prod_exp - abs(charges_exp)
+                 if None not in (prod_exp, charges_exp) else None),
+                operating,
+                "produits − charges d'exploitation = résultat "
+                "d'exploitation")
+            finance = mad(group, "finance_result")
+            courant = mad(group, "current_result")
+            cascade(
+                "pcg_exploitation_financier_courant",
+                ("finance_result", "current_result"),
+                (operating + finance
+                 if None not in (operating, finance) else None),
+                courant,
+                "résultat d'exploitation + financier = courant")
+            non_courant = mad(group, "noncurrent_result")
+            avant_impot = mad(group, "profit_before_tax")
+            cascade(
+                "pcg_courant_non_courant",
+                ("noncurrent_result", "profit_before_tax"),
+                (courant + non_courant
+                 if None not in (courant, non_courant) else None),
+                avant_impot,
+                "courant + non courant = avant impôt")
+            impot = mad(group, "income_tax")
+            cascade(
+                "pcg_avant_impot_rn",
+                ("income_tax",),
+                (avant_impot - impot
+                 if None not in (avant_impot, impot) else None),
+                rn,
+                "avant impôt − impôt = résultat net")
+
+        # IFRS industriel : masses courant/non courant (gate
+        # cadre ou champ IFRS spécifique : en PCG l'actif
+        # circulant exclut la trésorerie, non courant +
+        # courant n'y boucle pas).
+        ifrs_evidence = framework in ("ifrs_industriel", "ifrs") \
+            or any(n in group for n in (
+                "cost_of_sales", "current_operating_income",
+                "right_of_use_assets", "net_finance_cost"))
+        if ifrs_evidence and framework != "pcg":
+            masses = total_of("non_current_assets",
+                              "current_assets")
+            cascade(
+                "ifrs_masses_actif",
+                ("non_current_assets", "current_assets"),
+                masses, assets,
+                "actifs non courants + courants = total actif")
+            # CPC par fonction.
+            ca = mad(group, "revenue")
+            cout_ventes = mad(group, "cost_of_sales")
+            marge = mad(group, "gross_profit")
+            cascade(
+                "ifrs_ca_cout_marge",
+                ("cost_of_sales", "gross_profit"),
+                (ca - abs(cout_ventes)
+                 if None not in (ca, cout_ventes) else None),
+                marge,
+                "CA − coût des ventes = marge brute")
+            commerciales = mad(group, "selling_expenses")
+            admin = mad(group, "admin_expenses")
+            rd = mad(group, "rd_expenses")
+            autres_op = mad(group, "other_operating_net")
+            courant_op = mad(group, "current_operating_income")
+            cascade(
+                "ifrs_marge_charges_courant",
+                ("selling_expenses", "admin_expenses",
+                 "rd_expenses", "other_operating_net",
+                 "current_operating_income"),
+                (marge - abs(commerciales) - abs(admin)
+                 - abs(rd) + autres_op
+                 if None not in (marge, commerciales, admin, rd,
+                                 autres_op) else None),
+                courant_op,
+                "marge brute − commerciales − admin − R&D "
+                "+ autres opérationnels = résultat "
+                "opérationnel courant")
+            autres_nc = mad(group, "other_noncurrent_net")
+            cascade(
+                "ifrs_courant_non_courant_operationnel",
+                ("other_noncurrent_net",),
+                (courant_op + autres_nc
+                 if None not in (courant_op, autres_nc)
+                 else None),
+                operating,
+                "opérationnel courant + autres non courants "
+                "= résultat opérationnel")
+            cout_endettement = mad(group, "net_finance_cost")
+            autres_fin = mad(group, "other_financial_net")
+            quote_part = mad(group, "equity_method_income")
+            avant_impot = mad(group, "profit_before_tax")
+            cascade(
+                "ifrs_operationnel_avant_impot",
+                ("net_finance_cost", "other_financial_net",
+                 "equity_method_income"),
+                (operating - abs(cout_endettement) + autres_fin
+                 + quote_part
+                 if None not in (operating, cout_endettement,
+                                 autres_fin, quote_part)
+                 else None),
+                avant_impot,
+                "opérationnel − coût de l'endettement + autres "
+                "financiers + quote-part = avant impôt")
+            impot = mad(group, "income_tax")
+            cascade(
+                "ifrs_avant_impot_rn",
+                ("income_tax",),
+                (avant_impot - impot
+                 if None not in (avant_impot, impot) else None),
+                rn,
+                "avant impôt − impôt = résultat net")
+
     return report
 
 

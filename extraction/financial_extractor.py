@@ -47,14 +47,15 @@ from .dividends_shares import (
     extract_dividends_from_text, extract_shares_from_text,
 )
 from .identities import IdentityReport, check_identities
-from .registry import BANK_TEMPLATE
+from .registry import BANK_TEMPLATE, IFRS_IND_TEMPLATE, PCG_TEMPLATE
 from .table_analyzer import MetricCell, analyze_table, remap_dont_line
 from .validator import (
     validate_balance_sheet, validate_income_statement,
     validate_year,
 )
 from .vocabulary import (
-    BANK_EXPENSE_FIELDS, BANK_METRIC_ALIASES, _fold,
+    BANK_METRIC_ALIASES, IFRS_IND_METRIC_ALIASES, METRIC_ALIASES,
+    PCG_METRIC_ALIASES, TEMPLATE_EXPENSE_FIELDS, _fold,
     classify_metric, normalize_metric_name, value_to_mad,
 )
 
@@ -440,6 +441,48 @@ _LINE_DATE_RE = re.compile(
 _LINE_YEAR_RE = re.compile(r"\b(20\d{2})\b")
 
 
+def _split_merged_values(token: str, n: int) -> list[str] | None:
+    """Étape 85 — deux colonnes d'entiers groupés par espaces
+    fusionnées en un seul nombre par la regex (« Stocks
+    1 000 000 900 000 » en KMAD, typique des bilans PCG
+    sociaux sans décimales). On ne sépare que si la
+    partition en n nombres groupés est UNIQUE : chaque
+    nombre = premier groupe 1-3 chiffres sans zéro de tête,
+    groupes suivants exactement 3 chiffres. Ambigu
+    (« 100 200 300 400 ») = None, ligne sautée comme avant
+    — jamais un découpage deviné."""
+    if n < 2 or any(c in token for c in "(),-"):
+        return None
+    groups = re.split(r"[ .]", token.strip())
+    if len(groups) < n or not all(g.isdigit() for g in groups):
+        return None
+    partitions: list[list[str]] = []
+
+    def walk(start: int, parts: list[str]) -> None:
+        if len(partitions) > 1:
+            return
+        if len(parts) == n:
+            if start == len(groups):
+                partitions.append(list(parts))
+            return
+        remaining = n - len(parts)
+        for end in range(start + 1, len(groups) - remaining + 2):
+            chunk = groups[start:end]
+            if len(chunk[0]) > 3:
+                continue
+            if len(chunk) > 1 and chunk[0].startswith("0"):
+                continue
+            if len(chunk) == 1 and len(chunk[0]) > 1 \
+                    and chunk[0].startswith("0"):
+                continue
+            if any(len(g) != 3 for g in chunk[1:]):
+                continue
+            walk(end, parts + [" ".join(chunk)])
+
+    walk(0, [])
+    return partitions[0] if len(partitions) == 1 else None
+
+
 def _years_on_line(line):
     """Les années-colonnes écrites sur UNE ligne, dans
     l'ordre imprimé (« 31-déc-21 31-déc-20 » -> [2021,
@@ -515,6 +558,68 @@ def _is_bank_statement_page(page_text: str) -> bool:
     hits = sum(1 for marker in _BANK_PAGE_MARKERS
                if marker in folded)
     return hits >= 2
+
+
+# Étape 85 : marqueurs d'états PCG social (masses CGNC) et
+# IFRS industriel (courant/non courant, CPC par fonction).
+# Deux marqueurs au moins, comme la banque : un seul mot
+# (« stocks ») ne dit pas le cadre, la combinaison le dit.
+_PCG_PAGE_MARKERS = (
+    "actif immobilise",
+    "actif circulant",
+    "financement permanent",
+    "passif circulant",
+    "tresorerie actif",
+    "tresorerie passif",
+    "immobilisations en non valeurs",
+    "capitaux propres assimiles",
+    "ventes de marchandises",
+    "achats revendus de marchandises",
+    "excedent brut d exploitation",
+    "produits d exploitation",
+    "charges d exploitation",
+    "resultat courant",
+)
+_IFRS_IND_PAGE_MARKERS = (
+    "actifs non courants",
+    "actifs courants",
+    "passifs non courants",
+    "passifs courants",
+    "cout des ventes",
+    "resultat operationnel courant",
+    "cout de l endettement financier",
+    "produits des activites ordinaires",
+    "droits d utilisation",
+    "dettes locatives",
+    "autres elements du resultat global",
+)
+
+# Champs autorisés par gabarit : le gabarit + ses alias +
+# les champs communs, MOINS le PNB (une société industrielle
+# n'a pas de produit net bancaire, comme une banque n'a pas
+# de chiffre d'affaires).
+_COMMON_FIELDS = frozenset(METRIC_ALIASES) - {"net_banking_income"}
+_PCG_ALLOWED_FIELDS = frozenset(
+    set(PCG_TEMPLATE) | set(PCG_METRIC_ALIASES) | _COMMON_FIELDS
+)
+_IFRS_IND_ALLOWED_FIELDS = frozenset(
+    set(IFRS_IND_TEMPLATE) | set(IFRS_IND_METRIC_ALIASES)
+    | _COMMON_FIELDS
+)
+
+
+def _page_marker_hits(page_text: str, markers) -> int:
+    folded = _fold(page_text or "")
+    return sum(1 for marker in markers if marker in folded)
+
+
+def _is_pcg_statement_page(page_text: str) -> bool:
+    return _page_marker_hits(page_text, _PCG_PAGE_MARKERS) >= 2
+
+
+def _is_ifrs_ind_statement_page(page_text: str) -> bool:
+    return _page_marker_hits(
+        page_text, _IFRS_IND_PAGE_MARKERS) >= 2
 
 
 class FinancialExtractor:
@@ -797,9 +902,16 @@ class FinancialExtractor:
             self._framework = "pcec"
         elif "code des assurances" in wide_head:
             self._framework = "assurance"
+        elif ("code general de normalisation comptable" in wide_head
+              or "plan comptable general" in wide_head):
+            self._framework = "pcg"
         elif ("normes internationales d information financiere" in wide_head
               or "normes ifrs" in wide_head):
-            self._framework = "ifrs"
+            # Ne pas écraser un cadre plus précis déjà détecté
+            # (banque/industriel) par le marqueur générique.
+            if self._framework not in ("ifrs_banque",
+                                       "ifrs_industriel"):
+                self._framework = "ifrs"
         # Étape 82 : chemins spéciaux dividende/actions —
         # lus sur le texte de la page (déjà extrait), avant
         # l'exclusion des annexes : l'affectation du résultat
@@ -812,14 +924,30 @@ class FinancialExtractor:
         # Étape 82 : section banque -> cadre ifrs_banque et
         # appariement contraint au gabarit. Le PCEC social
         # garde son cadre mais partage les libellés.
+        # Étape 85 : même mécanique PCG / IFRS industriel.
+        # Un rapport porte souvent DEUX jeux d'états
+        # (consolidé IFRS puis social PCG) : les marqueurs de
+        # la page font basculer le cadre, dans les deux sens.
+        # La banque et l'assurance ne basculent pas : leurs
+        # états sociaux (PCEC/assurance) partagent des
+        # libellés PCG sans être du PCG industriel.
         bank_page = _is_bank_statement_page(page_text)
         if bank_page and self._framework != "pcec":
             self._framework = "ifrs_banque"
-        allowed_fields = (
-            _BANK_ALLOWED_FIELDS
-            if bank_page or self._framework in ("ifrs_banque", "pcec")
-            else None
-        )
+        if self._framework not in ("ifrs_banque", "pcec",
+                                   "assurance"):
+            if _is_pcg_statement_page(page_text):
+                self._framework = "pcg"
+            elif _is_ifrs_ind_statement_page(page_text):
+                self._framework = "ifrs_industriel"
+        if bank_page or self._framework in ("ifrs_banque", "pcec"):
+            allowed_fields = _BANK_ALLOWED_FIELDS
+        elif self._framework == "pcg":
+            allowed_fields = _PCG_ALLOWED_FIELDS
+        elif self._framework in ("ifrs_industriel", "ifrs"):
+            allowed_fields = _IFRS_IND_ALLOWED_FIELDS
+        else:
+            allowed_fields = None
         # Étape 54 : une page d'annexe (ventilation, transition,
         # périmètre partiel) est ignorée ENTIÈREMENT — voir
         # _is_annex_page. Avant cette étape, l'exclusion ne
@@ -1033,8 +1161,19 @@ class FinancialExtractor:
                 tail = tail[1:]
             if not 1 <= len(tail) <= len(years):
                 continue
+            raw_values = [m.group() for m in tail]
             if explicit_years >= 2 and len(tail) != len(years):
-                continue
+                # Étape 85 : colonnes entières groupées
+                # fusionnées (« 1 000 000 900 000 ») — séparation
+                # seulement si unique (voir _split_merged_values).
+                split = (
+                    _split_merged_values(tail[0].group(),
+                                         len(years))
+                    if len(tail) == 1 else None
+                )
+                if split is None:
+                    continue
+                raw_values = split
             label = stripped[:label_end].strip(" :")
             if not 3 <= len(label) <= 70:
                 continue
@@ -1048,11 +1187,11 @@ class FinancialExtractor:
                               "oci_equity", "net_income"):
                 last_parent = normalized
             category, statement = classify_metric(normalized)
-            for match, yr in zip(tail, years):
-                value = parse_number(match.group())
+            for raw_value, yr in zip(raw_values, years):
+                value = parse_number(raw_value)
                 if value is None:
                     continue
-                if normalized in BANK_EXPENSE_FIELDS and value < 0:
+                if normalized in TEMPLATE_EXPENSE_FIELDS and value < 0:
                     value = abs(value)
                 conf = calculate_confidence(
                     metric_name=normalized, year=yr, value=value,
@@ -1065,7 +1204,7 @@ class FinancialExtractor:
                     metric_category=category,
                     statement_type=statement,
                     year=yr,
-                    raw_value=match.group(),
+                    raw_value=raw_value,
                     value=value,
                     unit=context_unit,
                     currency="MAD",

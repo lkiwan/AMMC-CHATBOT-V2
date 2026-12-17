@@ -535,21 +535,377 @@ BANK_EXPENSE_FIELDS = frozenset({
     "depreciation_amortization", "cost_of_risk",
 })
 
+# ── Gabarit PCG social (CGNC) — Étape 85, Phase 3 ─────────────
+# Même principe que la banque : alias HORS dictionnaire global,
+# appariement contraint aux pages d'états PCG. Les homonymes
+# PCG (« trésorerie-passif » = découverts, « capitaux propres
+# assimilés » = quasi-fonds propres, « ventes de marchandises »
+# = composante du CA) ne prennent leur sens que dans le
+# gabarit. Quelques entrées visent des champs communs déjà
+# existants (stocks, trésorerie…) : ce sont des alias PCG
+# supplémentaires, pas de nouveaux champs.
+PCG_METRIC_ALIASES: dict[str, list[str]] = {
+    # Bilan — actif (masses CGNC)
+    "non_value_fixed_assets": [
+        "immobilisations en non valeurs",
+        "immobilisations en non valeur",
+    ],
+    "intangible_fixed_assets": ["immobilisations incorporelles"],
+    "tangible_fixed_assets": ["immobilisations corporelles"],
+    "financial_fixed_assets": ["immobilisations financieres"],
+    "conversion_differences_assets": [
+        "ecarts de conversion actif",
+    ],
+    "non_current_assets": [
+        "total de l actif immobilise", "actif immobilise",
+    ],
+    "inventory": ["stocks et en cours", "stocks"],
+    "receivables": [
+        "creances de l actif circulant",
+        "total des creances de l actif circulant",
+    ],
+    "trade_receivables": [
+        "clients et comptes rattaches",
+        "creances clients et comptes rattaches",
+        "creances clients",
+    ],
+    "marketable_securities": [
+        "titres et valeurs de placement",
+    ],
+    "current_assets": [
+        "actif circulant hors tresorerie",
+        "total de l actif circulant",
+    ],
+    "cash": ["tresorerie actif"],
+    "total_assets": [
+        "total general actif", "total general de l actif",
+        "total actif",
+    ],
+    # Bilan — passif
+    "permanent_financing": [
+        "financement permanent", "total du financement permanent",
+    ],
+    "equity": [
+        "capitaux propres et assimiles",
+        "total des capitaux propres", "capitaux propres",
+    ],
+    "quasi_equity": ["capitaux propres assimiles"],
+    "financing_debt": ["dettes de financement"],
+    "provisions_noncurrent": [
+        "provisions durables pour risques et charges",
+        "provisions pour risques et charges",
+    ],
+    "conversion_differences_liabilities": [
+        "ecarts de conversion passif",
+    ],
+    "current_liabilities": [
+        "passif circulant hors tresorerie",
+        "dettes du passif circulant",
+        "total du passif circulant",
+    ],
+    "trade_payables": [
+        "fournisseurs et comptes rattaches",
+        "dettes fournisseurs et comptes rattaches",
+        "dettes fournisseurs",
+    ],
+    "customer_advances": [
+        "clients crediteurs avances et acomptes recus",
+        "avances et acomptes recus des clients",
+        "avances et acomptes recus",
+        "clients crediteurs",
+    ],
+    "other_current_liabilities": [
+        "autres dettes du passif circulant",
+        "autres creanciers",
+    ],
+    "provisions_current": [
+        "autres provisions pour risques et charges",
+    ],
+    "cash_overdrafts": ["tresorerie passif"],
+    "total_liabilities": [
+        "total general passif", "total general du passif",
+        "total passif",
+    ],
+    # CPC PCG (soldes intermédiaires normés)
+    "sales_merchandise": ["ventes de marchandises"],
+    "sales_goods_services": [
+        "ventes de biens et services produits",
+        "ventes de biens et services",
+    ],
+    "inventory_variation_products": [
+        "variation de stocks de produits",
+        "variation des stocks de produits",
+        "variation de stocks",
+    ],
+    "capitalized_production": [
+        "immobilisations produites par l entreprise pour elle meme",
+        "immobilisations produites",
+    ],
+    "operating_subsidies": ["subventions d exploitation"],
+    "other_operating_income": [
+        "autres produits d exploitation",
+    ],
+    "operating_reversals": [
+        "reprises d exploitation transferts de charges",
+        "reprises d exploitation",
+    ],
+    "operating_revenue_total": [
+        "total des produits d exploitation",
+        "produits d exploitation",
+    ],
+    "merchandise_purchases_resold": [
+        "achats revendus de marchandises",
+    ],
+    "materials_consumed": [
+        "achats consommes de matieres et fournitures",
+        "achats consommes de matieres",
+    ],
+    "other_external_expenses": ["autres charges externes"],
+    "taxes_duties": ["impots et taxes"],
+    "personnel_expenses": ["charges de personnel"],
+    "other_operating_expenses": [
+        "autres charges d exploitation",
+    ],
+    "depreciation_amortization": [
+        "dotations d exploitation",
+        "dotations aux amortissements et provisions",
+    ],
+    "operating_expenses_total": [
+        "total des charges d exploitation",
+        "charges d exploitation",
+    ],
+    "financial_income": [
+        "produits financiers", "autres produits financiers",
+    ],
+    "financial_expenses": ["charges financieres"],
+    "current_result": [
+        "resultat courant avant impots",
+        "resultat courant",
+    ],
+    "noncurrent_income": [
+        "produits non courants", "autres produits non courants",
+    ],
+    "noncurrent_expenses": ["charges non courantes"],
+    "noncurrent_result": ["resultat non courant"],
+    "income_tax": [
+        "impots sur les resultats", "impot sur les resultats",
+    ],
+    # ESG (tableau des soldes de gestion) + CAF
+    "commercial_margin": [
+        "marge brute sur ventes en l etat",
+        "marge commerciale",
+    ],
+    "production_exercise": ["production de l exercice"],
+    "value_added": ["valeur ajoutee"],
+    "ebe": [
+        "excedent brut d exploitation", "ebe",
+    ],
+    "caf": [
+        "capacite d autofinancement", "caf",
+    ],
+}
+
+# ── Gabarit IFRS industriel — Étape 85, Phase 3 ───────────────
+# Consolidé IFRS hors banque : bilan courant/non courant, CPC
+# par fonction (coût des ventes, charges commerciales/admin).
+# L'EBITDA n'est pris que s'il est IMPRIMÉ tel quel — jamais
+# reconstruit, et l'EBE PCG n'est pas un EBITDA (expert).
+IFRS_IND_METRIC_ALIASES: dict[str, list[str]] = {
+    # Bilan — actif
+    "goodwill": ["ecarts d acquisition", "goodwill"],
+    "intangible_fixed_assets": [
+        "immobilisations incorporelles",
+        "autres immobilisations incorporelles",
+    ],
+    "tangible_fixed_assets": ["immobilisations corporelles"],
+    "right_of_use_assets": [
+        "droits d utilisation", "droit d utilisation",
+        "actifs au titre du droit d utilisation",
+    ],
+    "investment_property": ["immeubles de placement"],
+    "equity_method_investments": [
+        "participations dans les entreprises mises en equivalence",
+        "participations mises en equivalence",
+    ],
+    "other_noncurrent_financial_assets": [
+        "actifs financiers non courants",
+        "autres actifs financiers non courants",
+    ],
+    "deferred_tax_assets": [
+        "actifs d impot differe", "impots differes actif",
+    ],
+    "non_current_assets": [
+        "total des actifs non courants", "actifs non courants",
+    ],
+    "inventory": ["stocks et en cours", "stocks"],
+    "trade_receivables": [
+        "creances clients et comptes rattaches",
+        "creances clients", "clients et comptes rattaches",
+    ],
+    "other_current_assets": [
+        "autres actifs courants", "autres creances",
+    ],
+    "cash": [
+        "tresorerie et equivalents de tresorerie",
+        "tresorerie et equivalents",
+    ],
+    "current_assets": [
+        "total des actifs courants", "actifs courants",
+    ],
+    "held_for_sale_assets": [
+        "actifs non courants destines a etre cedes",
+    ],
+    "total_assets": ["total de l actif", "total actif"],
+    # Bilan — passif
+    "equity": [
+        "total des capitaux propres", "capitaux propres",
+    ],
+    "consolidated_reserves": ["reserves consolidees"],
+    "minority_interests": [
+        "participations ne donnant pas le controle",
+        "interets minoritaires",
+    ],
+    "noncurrent_financial_debt": [
+        "dettes financieres non courantes",
+        "emprunts et dettes financieres non courants",
+        "dettes financieres a long terme",
+    ],
+    "lease_liabilities_noncurrent": [
+        "dettes locatives non courantes",
+        "obligations locatives non courantes",
+    ],
+    "provisions_noncurrent": [
+        "provisions non courantes",
+        "provisions pour risques et charges",
+    ],
+    "deferred_tax_liabilities": [
+        "passifs d impot differe", "impots differes passif",
+    ],
+    "employee_benefit_liabilities": [
+        "engagements de retraite",
+        "provisions pour engagements de retraite",
+        "avantages du personnel",
+    ],
+    "non_current_liabilities": [
+        "total des passifs non courants", "passifs non courants",
+    ],
+    "trade_payables": [
+        "dettes fournisseurs et comptes rattaches",
+        "dettes fournisseurs",
+        "fournisseurs et comptes rattaches",
+    ],
+    "current_financial_debt": [
+        "dettes financieres courantes",
+        "emprunts et dettes financieres courants",
+        "dettes financieres a court terme",
+    ],
+    "lease_liabilities_current": [
+        "dettes locatives courantes",
+        "obligations locatives courantes",
+    ],
+    "other_current_liabilities": [
+        "autres passifs courants", "autres dettes courantes",
+    ],
+    "provisions_current": ["provisions courantes"],
+    "current_liabilities": [
+        "total des passifs courants", "passifs courants",
+    ],
+    "total_liabilities": ["total du passif", "total passif"],
+    # CPC par fonction
+    "cost_of_sales": [
+        "cout des ventes", "cout de revient des ventes",
+        "cost of sales",
+    ],
+    "selling_expenses": [
+        "charges commerciales", "frais de distribution",
+        "frais commerciaux",
+    ],
+    "admin_expenses": [
+        "frais generaux et administratifs",
+        "charges administratives",
+        "frais d administration",
+    ],
+    "rd_expenses": [
+        "frais de recherche et developpement",
+        "charges de recherche et developpement",
+    ],
+    "other_operating_net": [
+        "autres produits et charges operationnels",
+        "autres produits et charges d exploitation",
+    ],
+    "current_operating_income": [
+        "resultat operationnel courant",
+    ],
+    "other_noncurrent_net": [
+        "autres produits et charges non courants",
+        "elements non recurrents",
+    ],
+    "net_finance_cost": [
+        "cout de l endettement financier net",
+        "cout de l endettement net",
+    ],
+    "other_financial_net": [
+        "autres produits et charges financiers",
+    ],
+    "equity_method_income": [
+        "quote part du resultat net des entreprises mises en equivalence",
+        "quote part de resultat des entreprises mises en equivalence",
+    ],
+    "other_comprehensive_income": [
+        "autres elements du resultat global",
+    ],
+    "comprehensive_income": [
+        "resultat global total", "resultat global",
+    ],
+    "earnings_per_share": [
+        "resultat par action", "benefice par action",
+    ],
+}
+
+# Champs de charge des gabarits PCG/IFRS : imprimés parfois en
+# négatif (parenthèses, CPC par fonction) parfois en positif
+# (CPC PCG en liste) — stockés en magnitude positive, comme
+# les charges bancaires. Les soldes NETS (autres produits et
+# charges…) et l'impôt (crédit possible) gardent leur signe.
+TEMPLATE_EXPENSE_FIELDS = BANK_EXPENSE_FIELDS | frozenset({
+    "merchandise_purchases_resold", "materials_consumed",
+    "other_external_expenses", "taxes_duties",
+    "other_operating_expenses", "operating_expenses_total",
+    "financial_expenses", "noncurrent_expenses",
+    "cost_of_sales", "selling_expenses", "admin_expenses",
+    "rd_expenses", "net_finance_cost",
+})
+
 # Build a reverse lookup: folded_alias → normalized_name
 _ALIAS_LOOKUP: dict[str, str] = {}
 for _norm_name, _aliases in METRIC_ALIASES.items():
     for _alias in _aliases:
         _ALIAS_LOOKUP[_fold(_alias)] = _norm_name
 
-# Étape 82 : lookup complet (communs + banque) pour
+# Étape 82 : lookup complet (communs + gabarits) pour
 # l'appariement CONTRAINT au gabarit et pour les questions.
 # L'extraction globale continue d'utiliser _ALIAS_LOOKUP seul :
-# hors section banque, un libellé bancaire ne mappe rien.
+# hors section gabarit, un libellé de gabarit ne mappe rien.
+# Ordre de fusion : les alias de gabarit ÉCRASENT les alias
+# communs de même écriture (« dettes de financement » = champ
+# PCG précis dans le gabarit, « dette » générique hors gabarit ;
+# « excedent brut d exploitation » = EBE, pas EBITDA).
 _BANK_ALIAS_LOOKUP: dict[str, str] = {}
 for _norm_name, _aliases in BANK_METRIC_ALIASES.items():
     for _alias in _aliases:
         _BANK_ALIAS_LOOKUP[_fold(_alias)] = _norm_name
-_ALL_ALIAS_LOOKUP: dict[str, str] = {**_ALIAS_LOOKUP, **_BANK_ALIAS_LOOKUP}
+_PCG_ALIAS_LOOKUP: dict[str, str] = {}
+for _norm_name, _aliases in PCG_METRIC_ALIASES.items():
+    for _alias in _aliases:
+        _PCG_ALIAS_LOOKUP[_fold(_alias)] = _norm_name
+_IFRS_IND_ALIAS_LOOKUP: dict[str, str] = {}
+for _norm_name, _aliases in IFRS_IND_METRIC_ALIASES.items():
+    for _alias in _aliases:
+        _IFRS_IND_ALIAS_LOOKUP[_fold(_alias)] = _norm_name
+_ALL_ALIAS_LOOKUP: dict[str, str] = {
+    **_ALIAS_LOOKUP, **_BANK_ALIAS_LOOKUP,
+    **_PCG_ALIAS_LOOKUP, **_IFRS_IND_ALIAS_LOOKUP,
+}
 
 # Formes courtes de QUESTION des champs banque (jamais des
 # libellés d'extraction : « dépôts » seul dans un rapport
@@ -569,6 +925,44 @@ _QUESTION_ONLY_ALIASES: dict[str, str] = {
     "bpa": "earnings_per_share",
     "benefice par action": "earnings_per_share",
     "resultat par action": "earnings_per_share",
+    # Étape 85 : formes courtes PCG / IFRS industriel.
+    "ebe": "ebe",
+    "excedent brut d exploitation": "ebe",
+    "caf": "caf",
+    "capacite d autofinancement": "caf",
+    "valeur ajoutee": "value_added",
+    "marge commerciale": "commercial_margin",
+    "dettes fournisseurs": "trade_payables",
+    "creances clients": "trade_receivables",
+    "charges de personnel": "personnel_expenses",
+    "dettes de financement": "financing_debt",
+    "tresorerie passif": "cash_overdrafts",
+    "decouverts": "cash_overdrafts",
+    "decouverts bancaires": "cash_overdrafts",
+    "financement permanent": "permanent_financing",
+    "capitaux propres assimiles": "quasi_equity",
+    "provisions pour risques": "provisions_noncurrent",
+    "avances clients": "customer_advances",
+    "titres et valeurs de placement": "marketable_securities",
+    "tvp": "marketable_securities",
+    "resultat courant": "current_result",
+    "resultat non courant": "noncurrent_result",
+    "produits financiers": "financial_income",
+    "charges financieres": "financial_expenses",
+    "achats revendus": "merchandise_purchases_resold",
+    "achats consommes": "materials_consumed",
+    "charges externes": "other_external_expenses",
+    "impots et taxes": "taxes_duties",
+    "ventes de marchandises": "sales_merchandise",
+    "cout des ventes": "cost_of_sales",
+    "charges commerciales": "selling_expenses",
+    "frais generaux": "admin_expenses",
+    "resultat operationnel courant": "current_operating_income",
+    "cout de l endettement": "net_finance_cost",
+    "cout de l endettement financier net": "net_finance_cost",
+    "droits d utilisation": "right_of_use_assets",
+    "dettes locatives": "lease_liabilities_noncurrent",
+    "resultat global": "comprehensive_income",
 }
 _QUESTION_ALIAS_LOOKUP: dict[str, str] = {
     **_ALL_ALIAS_LOOKUP, **_QUESTION_ONLY_ALIASES,
@@ -685,6 +1079,34 @@ for _name in BANK_METRIC_ALIASES:
         ) else "balance_sheet",
     )
 
+# Étape 85 : catégorie/état des champs PCG / IFRS industriel.
+_TEMPLATE_INCOME_FIELDS = frozenset({
+    "sales_merchandise", "sales_goods_services",
+    "inventory_variation_products", "capitalized_production",
+    "operating_subsidies", "other_operating_income",
+    "operating_reversals", "operating_revenue_total",
+    "merchandise_purchases_resold", "materials_consumed",
+    "other_external_expenses", "taxes_duties",
+    "other_operating_expenses", "operating_expenses_total",
+    "financial_income", "financial_expenses", "current_result",
+    "noncurrent_income", "noncurrent_expenses",
+    "noncurrent_result", "commercial_margin",
+    "production_exercise", "value_added", "ebe",
+    "cost_of_sales", "selling_expenses", "admin_expenses",
+    "rd_expenses", "other_operating_net",
+    "current_operating_income", "other_noncurrent_net",
+    "net_finance_cost", "other_financial_net",
+    "other_comprehensive_income", "comprehensive_income",
+})
+for _name in {**PCG_METRIC_ALIASES, **IFRS_IND_METRIC_ALIASES}:
+    _CATEGORY_MAP.setdefault(_name, "template")
+    _STATEMENT_MAP.setdefault(
+        _name,
+        "cash_flow" if _name == "caf"
+        else "income_statement" if _name in _TEMPLATE_INCOME_FIELDS
+        else "balance_sheet",
+    )
+
 # Pluriels fréquents des libellés : les alias sont écrits au
 # singulier (« charge d'impot ») mais les rapports écrivent souvent
 # le pluriel (« Charges d'impôt sur les bénéfices ») — sans ce
@@ -768,6 +1190,13 @@ def normalize_metric_name(raw_label: str, allowed=None) -> str | None:
         return ("net_income_group_share"
                 if folded == "part du groupe"
                 else "minority_interests")
+    # Étape 85 : le PNB n'existe que dans le gabarit banque.
+    # Hors banque, l'alias commun « produit net » du chiffre
+    # d'affaires le volait (« produit net bancaire » dans un
+    # CPC PCG/IFRS industriel devenait un CA).
+    if "produit net bancaire" in folded and allowed is not None \
+            and "net_banking_income" not in allowed:
+        return None
 
     # Étape 32 (audit du 4 décembre 2026) : trois autres formes
     # qui ne sont JAMAIS l'indicateur qu'elles contiennent.
@@ -777,7 +1206,18 @@ def normalize_metric_name(raw_label: str, allowed=None) -> str | None:
     # « Autres produits d'exploitation » n'est pas le chiffre
     # d'affaires : c'est une ligne résiduelle du CPC.
     if folded.startswith(("tresorerie passif", "autres produits")):
-        return None
+        # Étape 85 : dans le gabarit PCG/IFRS, ces libellés
+        # SONT des postes du gabarit (découverts, autres
+        # produits d'exploitation / solde net opérationnel) —
+        # l'appariement contraint tranche, le garde global
+        # reste pour tout le reste.
+        _template_targets = {
+            "cash_overdrafts", "other_operating_income",
+            "other_operating_net", "noncurrent_income",
+            "financial_income",
+        }
+        if allowed is None or not (_template_targets & set(allowed)):
+            return None
 
     # Étape 54, suite : un libellé qui commence par « ventes
     # de » est un FLUX de vente — une ligne de produit ou une
@@ -790,7 +1230,14 @@ def normalize_metric_name(raw_label: str, allowed=None) -> str | None:
     # l'entrée du libellé.
     if folded.startswith(("ventes de", "ventes des", "vente de",
                             "sales of")):
-        return None
+        # Étape 85 : dans le CPC PCG, « ventes de
+        # marchandises / de biens et services » sont les
+        # composantes normées du CA — champs du gabarit,
+        # jamais le CA total ni un stock.
+        if allowed is None or not (
+                {"sales_merchandise", "sales_goods_services"}
+                & set(allowed)):
+            return None
 
     # Étape 75 : un libellé QUALIFIÉ par un sous-périmètre ou
     # une sous-période n'est pas le total annuel de la
@@ -825,7 +1272,12 @@ def normalize_metric_name(raw_label: str, allowed=None) -> str | None:
         return None
     if folded.startswith(("croissance ", "evolution ",
                            "variation du ", "variation des ")):
-        return None
+        # Étape 85 : « variation des stocks de produits »
+        # est une ligne du CPC PCG, pas une croissance.
+        if not (allowed is not None
+                and "inventory_variation_products" in allowed
+                and "stocks" in folded):
+            return None
 
     # Étape 76 : une SOUS-LIGNE du bilan n'est pas le poste
     # parent. Cas réels IAM (vérification du 16 décembre) :
@@ -842,7 +1294,13 @@ def normalize_metric_name(raw_label: str, allowed=None) -> str | None:
             "capital souscrit non appele",
             "variations des comptes courants",
             "capitaux propres assimiles")):
-        return None
+        # Étape 85 : « capitaux propres assimilés » est le
+        # quasi-fonds propres du gabarit PCG — champ propre,
+        # jamais les capitaux propres eux-mêmes.
+        if not (allowed is not None
+                and "quasi_equity" in allowed
+                and "capitaux propres assimiles" in folded):
+            return None
     if folded.lstrip(". ").startswith("moins"):
         return None
 
@@ -910,17 +1368,17 @@ def normalize_metric_name_fuzzy(question: str) -> str | None:
     mots de la question (même nombre de mots) ; le meilleur
     score gagne s'il atteint 0,82 ET devance le deuxième
     indicateur différent de 0,05 — sinon on ne devine pas."""
-    exact = normalize_metric_name(question)
-    if exact:
-        return exact
-    # Étape 82 : les champs du gabarit banque sont
-    # interrogeables (« dépôts atw 2024 », « coût du risque
-    # bmci 2024 ») — alias de question + alias banque, dans
-    # le chemin QUESTION seulement.
+    # Étape 85 : le lookup QUESTION d'abord — ses formes
+    # courtes priment sur les alias globaux d'extraction
+    # (« ebe » = EBE PCG, pas EBITDA ; « créances clients »
+    # = le poste précis, pas les créances génériques).
     folded_q = _fold(question)
     found_q = _match_label(folded_q, _QUESTION_ALIAS_LOOKUP)
     if found_q:
         return found_q
+    exact = normalize_metric_name(question)
+    if exact:
+        return exact
     folded = _fold(question)
     if not folded:
         return None

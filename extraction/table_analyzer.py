@@ -35,7 +35,7 @@ from typing import Optional
 
 from .normalizer import detect_unit, parse_value_with_unit, ParsedValue
 from .vocabulary import (
-    BANK_EXPENSE_FIELDS, _fold, detect_statement_type,
+    TEMPLATE_EXPENSE_FIELDS, _fold, detect_statement_type,
     normalize_metric_name, classify_metric,
 )
 
@@ -463,7 +463,7 @@ def analyze_table(
                 continue
             # Étape 82 : charges bancaires imprimées en négatif
             # -> magnitude positive stockée (voir vocabulary).
-            if norm_name in BANK_EXPENSE_FIELDS and pv.value < 0:
+            if norm_name in TEMPLATE_EXPENSE_FIELDS and pv.value < 0:
                 pv.value = abs(pv.value)
 
             # Override unit/multiplier from table context

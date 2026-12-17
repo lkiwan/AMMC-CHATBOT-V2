@@ -130,13 +130,121 @@ _RATIOS = (
         "pct",
     ),
     (
-        ("endettement", "levier", "debt to equity", "gearing"),
+        ("endettement", "levier", "debt to equity"),
         "Levier d'endettement (total du passif ÷ capitaux propres)",
         ("total_liabilities",),
         ("equity",),
         "fois",
     ),
+    # ── Ratios gabarits PCG / IFRS (Étape 85) ─────────────
+    # 7e élément optionnel = dénominateur SOMME (achats PCG),
+    # 8e = numérateur DIFFÉRENCE (liquidité réduite).
+    # « gearing » quitte le levier : c'est la dette de
+    # financement rapportée aux capitaux propres, pas le
+    # total du passif.
+    (
+        ("gearing", "ratio d endettement financier",
+         "endettement financier sur capitaux propres"),
+        "Gearing (dettes de financement ÷ capitaux propres)",
+        ("financing_debt", "noncurrent_financial_debt", "debt"),
+        ("equity",),
+        "fois",
+    ),
+    (
+        ("autonomie financiere", "ratio d autonomie",
+         "part des capitaux propres"),
+        "Autonomie financière (capitaux propres ÷ total de "
+        "l'actif)",
+        ("equity",),
+        ("total_assets", "total_liabilities"),
+        "pct",
+    ),
+    (
+        ("liquidite reduite", "quick ratio"),
+        "Liquidité réduite ((actif circulant − stocks) ÷ "
+        "passif circulant)",
+        ("current_assets",),
+        ("current_liabilities",),
+        "fois",
+        (),
+        (),
+        ("current_assets", "inventory"),
+    ),
+    (
+        ("liquidite generale", "ratio de liquidite",
+         "current ratio"),
+        "Liquidité générale (actif circulant ÷ passif "
+        "circulant)",
+        ("current_assets",),
+        ("current_liabilities",),
+        "fois",
+    ),
+    (
+        ("delai de rotation des stocks", "jours de stock",
+         "duree de stockage", "delai stocks"),
+        "Délai de rotation des stocks (stocks ÷ CA × 365)",
+        ("inventory",),
+        ("revenue",),
+        "jours",
+    ),
+    (
+        ("rotation des stocks", "stock turnover"),
+        "Rotation des stocks (CA ÷ stocks)",
+        ("revenue",),
+        ("inventory",),
+        "fois",
+    ),
+    (
+        ("delai clients", "delai de paiement clients",
+         "jours clients", "dso"),
+        "Délai clients (créances clients ÷ CA × 365)",
+        ("trade_receivables", "receivables"),
+        ("revenue",),
+        "jours",
+    ),
+    (
+        ("rotation des creances", "rotation clients"),
+        "Rotation des créances clients (CA ÷ créances "
+        "clients)",
+        ("revenue",),
+        ("trade_receivables", "receivables"),
+        "fois",
+    ),
+    (
+        ("delai fournisseurs", "delai de paiement fournisseurs",
+         "jours fournisseurs", "dpo"),
+        "Délai fournisseurs (dettes fournisseurs ÷ achats "
+        "× 365)",
+        ("trade_payables",),
+        ("cost_of_sales", "revenue"),
+        "jours",
+        (),
+        ("merchandise_purchases_resold", "materials_consumed",
+         "other_external_expenses"),
+    ),
+    (
+        ("rotation des dettes fournisseurs",
+         "rotation fournisseurs"),
+        "Rotation des dettes fournisseurs (achats ÷ dettes "
+        "fournisseurs)",
+        ("cost_of_sales", "revenue"),
+        ("trade_payables",),
+        "fois",
+        ("merchandise_purchases_resold", "materials_consumed",
+         "other_external_expenses"),
+    ),
 )
+
+
+def _entry_parts(entry):
+    """(libellé, numérateurs, dénominateurs, format, somme
+    numérateur, somme dénominateur, différence numérateur).
+    Les trois derniers sont optionnels dans _RATIOS."""
+    label, nums, dens, fmt = entry[1:5]
+    num_sum = entry[5] if len(entry) > 5 else ()
+    den_sum = entry[6] if len(entry) > 6 else ()
+    num_diff = entry[7] if len(entry) > 7 else ()
+    return label, nums, dens, fmt, num_sum, den_sum, num_diff
 
 
 def _detect_ratio(question: str):
@@ -148,14 +256,13 @@ def _detect_ratio(question: str):
 
     folded = da._fold(question)
     for entry in _RATIOS:
-        triggers, label, nums, dens, fmt = entry[:5]
-        num_sum = entry[5] if len(entry) > 5 else ()
+        triggers = entry[0]
         for t in triggers:
             if len(t) <= 3:
                 if re.search(rf"(?:^| ){re.escape(t)}(?: |$)", folded):
-                    return label, nums, dens, fmt, num_sum
+                    return _entry_parts(entry)
             elif t in folded:
-                return label, nums, dens, fmt, num_sum
+                return _entry_parts(entry)
     # Étape 80 : la faute de frappe sur le nom du ratio
     # (« marge nett cosumar 2024 », batterie du 16 décembre)
     # ne doit pas renvoyer la question au modèle. Même règle
@@ -167,8 +274,7 @@ def _detect_ratio(question: str):
     words = re.findall(r"[a-z]+", folded)
     scored = []
     for entry in _RATIOS:
-        triggers, label, nums, dens, fmt = entry[:5]
-        num_sum = entry[5] if len(entry) > 5 else ()
+        triggers = entry[0]
         best = 0.0
         for t in triggers:
             if len(t) < 6:
@@ -180,14 +286,13 @@ def _detect_ratio(question: str):
                 if ratio > best:
                     best = ratio
         if best >= 0.82:
-            scored.append((best, label, nums, dens, fmt, num_sum))
+            scored.append((best, _entry_parts(entry)))
     if not scored:
         return None
     scored.sort(key=lambda x: -x[0])
     if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.05:
         return None
-    _score, label, nums, dens, fmt, num_sum = scored[0]
-    return label, nums, dens, fmt, num_sum
+    return scored[0][1]
 
 
 def _suspect_years(rows: dict) -> set[int]:
@@ -225,35 +330,81 @@ def _operand_rows(db, company, candidates):
     return None, {}
 
 
+def _sum_operand(db, company, metrics, year):
+    """Somme de champs pour une année : (total MAD, première
+    ligne, détail) ou None si le premier champ manque. Les
+    suivants comptent 0 s'ils manquent — le détail le dit."""
+    parts = []
+    total = 0.0
+    for i, metric in enumerate(metrics):
+        row = da._best_rows(db, company, metric).get(year)
+        mad = da.row_mad(row) if row is not None else None
+        if mad is None:
+            if i == 0:
+                return None
+            continue
+        parts.append((row, mad))
+        total += abs(mad)
+    first = parts[0][0]
+    detail = " + ".join(f"{da._fmt(row.value)}" for row, _m in parts)
+    return total, first, detail
+
+
 def _ratio_value(db, company, num_candidates, den_candidates, year,
-                 fmt="pct", num_sum=()):
+                 fmt="pct", num_sum=(), den_sum=(), num_diff=()):
     """(valeur, ligne numérateur, ligne dénominateur) pour une
     année, ou None si un ingrédient manque ou si son échelle est
     inconnue (conversion impossible -> on s'abstient)."""
-    _dm, den_rows = _operand_rows(db, company, den_candidates)
-    den = den_rows.get(year)
+    # Dénominateur : somme de champs si elle existe (achats
+    # PCG), sinon le premier candidat présent (coût des
+    # ventes IFRS, à défaut CA — le libellé du ratio dit
+    # « achats », le détail affiché montre le chiffre réel).
+    den = None
+    den_mad = None
+    if den_sum:
+        got = _sum_operand(db, company, den_sum, year)
+        if got is not None:
+            den_mad, den, den_detail = got
+            den._sum_detail = den_detail
     if den is None:
-        return None
-    den_mad = da.row_mad(den)
-    if num_sum:
-        # Numérateur somme (coefficient d'exploitation) : le
-        # premier champ est requis, les suivants comptent 0
-        # s'ils manquent — le détail affiché le dit.
-        parts = []
-        num_mad = 0.0
-        for i, metric in enumerate(num_sum):
+        _dm, den_rows = _operand_rows(db, company, den_candidates)
+        den = den_rows.get(year)
+        if den is None:
+            return None
+        den_mad = da.row_mad(den)
+    if num_diff:
+        # Numérateur différence (liquidité réduite :
+        # actif circulant − stocks) : les deux requis.
+        rows = []
+        mads = []
+        for metric in num_diff:
             row = da._best_rows(db, company, metric).get(year)
             mad = da.row_mad(row) if row is not None else None
             if mad is None:
-                if i == 0:
-                    return None
-                continue
-            parts.append((metric, row, mad))
-            num_mad += abs(mad)
-        num = parts[0][1]
-        num._sum_detail = " + ".join(
-            f"{da._fmt(row.value)}" for _m, row, _mad in parts)
+                return None
+            rows.append(row)
+            mads.append(mad)
+        num = rows[0]
+        num_mad = mads[0] - mads[1]
+        num._sum_detail = (
+            f"{da._fmt(rows[0].value)} − {da._fmt(rows[1].value)}")
         num._sum_unit = num.unit
+    elif num_sum:
+        # Numérateur somme (coefficient d'exploitation,
+        # achats PCG) ; si le premier champ manque, repli sur
+        # les candidats simples (coût des ventes IFRS).
+        got = _sum_operand(db, company, num_sum, year)
+        if got is not None:
+            num_mad, num, detail = got
+            num._sum_detail = detail
+            num._sum_unit = num.unit
+        else:
+            _nm, num_rows = _operand_rows(
+                db, company, num_candidates)
+            num = num_rows.get(year)
+            if num is None:
+                return None
+            num_mad = da.row_mad(num)
     else:
         _nm, num_rows = _operand_rows(db, company, num_candidates)
         num = num_rows.get(year)
@@ -271,6 +422,13 @@ def _ratio_value(db, company, num_candidates, den_candidates, year,
     value = num_mad / den_mad
     if fmt == "bp":
         value = value * 10_000  # points de base
+    if fmt == "jours":
+        value = value * 365  # délai en jours d'activité
+    # Étape 85 : une rotation, un délai ou une liquidité
+    # négatifs sont un ingrédient mal lu (stocks > actif
+    # circulant, créances négatives…), pas une performance.
+    if fmt in ("jours", "fois") and value < 0:
+        return None
     # Étape 74 : un ratio en % au-delà de ±1 000 % est un
     # ingrédient empoisonné (nombre collé, unité fausse), pas
     # une performance — on s'abstient, l'absence honnête
@@ -286,16 +444,22 @@ def _fmt_ratio(value: float, fmt: str) -> str:
         return f"{da._fmt(round(value, 1))} pb"
     if fmt == "pct":
         return f"{da._fmt(round(value * 100, 2))} %"
+    if fmt == "jours":
+        return f"{da._fmt(round(value, 1))} jours"
     return f"{da._fmt(round(value, 2))}×"
 
 
 def _detail(num, den) -> str:
     """La formule montrée : « 840,7 ÷ 9 112,5 millions de MAD »."""
     unit = da._UNIT_LABELS.get(num.unit, num.unit)
-    sum_detail = getattr(num, "_sum_detail", None)
-    if sum_detail:
-        return f"({sum_detail}) ÷ {da._fmt(den.value)} {unit}"
-    return f"{da._fmt(num.value)} ÷ {da._fmt(den.value)} {unit}"
+    num_detail = getattr(num, "_sum_detail", None) \
+        or da._fmt(num.value)
+    den_detail = getattr(den, "_sum_detail", None) \
+        or da._fmt(den.value)
+    if getattr(num, "_sum_detail", None) \
+            or getattr(den, "_sum_detail", None):
+        return f"({num_detail}) ÷ ({den_detail}) {unit}"
+    return f"{num_detail} ÷ {den_detail} {unit}"
 
 
 def _ratio_absent(label, company, wanted, years):
@@ -561,7 +725,8 @@ def ratio_answer(question, company_normalized, year=None):
     detected = _detect_ratio(question)
     if detected is None:
         return None
-    label, num_candidates, den_candidates, fmt, num_sum = detected
+    (label, num_candidates, den_candidates, fmt,
+     num_sum, den_sum, num_diff) = detected
     if len(da._companies_in_question(question)) >= 2:
         return None  # comparaison de ratios : pas en v1
     wanted = da._wanted_year(year)
@@ -590,7 +755,7 @@ def ratio_answer(question, company_normalized, year=None):
                 if wanted not in suspects:
                     got = _ratio_value(
                         db, company, num_candidates, den_candidates,
-                        wanted, fmt, num_sum
+                        wanted, fmt, num_sum, den_sum, num_diff
                     )
                 if got is None:
                     computable = [
@@ -599,6 +764,7 @@ def ratio_answer(question, company_normalized, year=None):
                         and _ratio_value(
                             db, company, num_candidates,
                             den_candidates, y, fmt, num_sum,
+                            den_sum, num_diff,
                         )
                     ]
                     return _ratio_absent(label, company, wanted, computable)
@@ -633,7 +799,7 @@ def ratio_answer(question, company_normalized, year=None):
                     continue
                 got = _ratio_value(
                     db, company, num_candidates, den_candidates, y,
-                    fmt, num_sum
+                    fmt, num_sum, den_sum, num_diff
                 )
                 if got is None:
                     continue
@@ -684,7 +850,8 @@ def ratio_comparison_answer(question, year=None):
     detected = _detect_ratio(question)
     if detected is None:
         return None
-    label, num_candidates, den_candidates, fmt, num_sum = detected
+    (label, num_candidates, den_candidates, fmt,
+     num_sum, den_sum, num_diff) = detected
     names = da._companies_in_question(question)
     if len(names) != 2:
         return None
@@ -712,7 +879,8 @@ def ratio_comparison_answer(question, year=None):
                     sides.append((company.name, None, None, None))
                     continue
                 got = _ratio_value(db, company, num_candidates,
-                                   den_candidates, y, fmt, num_sum)
+                                   den_candidates, y, fmt, num_sum,
+                                   den_sum, num_diff)
                 if got is None:
                     sides.append((company.name, None, None, None))
                     continue

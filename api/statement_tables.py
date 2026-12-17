@@ -270,54 +270,82 @@ def statement_answer(question: str, company_normalized: str | None,
         return None
 
 
-# ── Rendu gabarit banque (Étape 82) ───────────────────────────
-# Quand les champs du gabarit banque existent pour l'année,
-# le bilan/CPC se rend dans l'ordre d'impression du gabarit,
+# ── Rendu gabarit (Étape 82 banque, Étape 85 PCG/IFRS) ───────
+# Quand les champs d'un gabarit existent pour l'année, le
+# bilan/CPC se rend dans l'ordre d'impression du gabarit,
 # depuis financial_metrics (une seule vérité), lignes
 # manquantes simplement absentes, quarantaine exclue par le
-# picker. Sinon, le rendu historique (tables larges) reste.
+# picker. Le gabarit retenu est celui qui a le plus de
+# champs spécifiques remplis (≥ 4). Sinon, le rendu
+# historique (tables larges) reste le repli.
 
-_BANK_SECTIONS = {
+_TEMPLATE_SECTIONS = {
     "bilan": ("bilan_actif", "bilan_passif"),
-    "cpc": ("cpc_bancaire",),
+    "cpc": ("cpc_bancaire", "cpc_pcg", "cpc_ifrs"),
 }
-_BANK_COMMON = {
-    "bilan": ("total_assets", "equity", "net_income",
+_TEMPLATE_COMMON = {
+    "bilan": ("total_assets", "non_current_assets",
+              "current_assets", "inventory", "receivables",
+              "cash", "equity", "share_capital",
+              "minority_interests", "non_current_liabilities",
+              "current_liabilities", "debt", "net_income",
               "total_liabilities"),
-    "cpc": ("net_banking_income", "operating_income",
+    "cpc": ("revenue", "net_banking_income", "gross_profit",
+            "operating_income", "ebitda", "finance_result",
             "profit_before_tax", "income_tax", "net_income",
             "net_income_group_share", "minority_interests"),
 }
+_TEMPLATE_FRAMEWORK = {
+    "banque_ifrs": "ifrs_banque",
+    "pcg": "pcg",
+    "ifrs_industriel": "ifrs_industriel",
+}
+_TEMPLATE_LABEL = {
+    "banque_ifrs": "gabarit banque",
+    "pcg": "gabarit PCG",
+    "ifrs_industriel": "gabarit IFRS industriel",
+}
 
 
-def _render_bank_template(spec, company, year, db):
-    """(texte, source) ou None si le gabarit banque n'est pas
-    assez rempli pour cette année (< 4 champs banque)."""
-    if spec["kind"] not in _BANK_SECTIONS:
+def _render_template(spec, company, year, db):
+    """(texte, source) ou None si aucun gabarit n'est assez
+    rempli pour cette année (< 4 champs spécifiques)."""
+    if spec["kind"] not in _TEMPLATE_SECTIONS:
         return None
     from api import direct_answers as da
-    from extraction.registry import BANK_TEMPLATE, FIELDS
+    from extraction.registry import FIELDS, TEMPLATES
 
-    sections = _BANK_SECTIONS[spec["kind"]]
-    fields = [
-        name for name in BANK_TEMPLATE
-        if FIELDS[name].statement in sections
-        or name in _BANK_COMMON[spec["kind"]]
-    ]
-    rows = []
-    bank_filled = 0
-    for name in fields:
-        row = da._best_rows(db, company, name).get(year)
-        if row is None:
+    sections = _TEMPLATE_SECTIONS[spec["kind"]]
+    best = None  # (champs spécifiques, nom gabarit, lignes)
+    for template_name, template in TEMPLATES.items():
+        framework = _TEMPLATE_FRAMEWORK[template_name]
+        fields = [
+            name for name in template
+            if FIELDS[name].statement in sections
+            or name in _TEMPLATE_COMMON[spec["kind"]]
+        ]
+        # Dédoublonne en gardant l'ordre d'impression
+        # (minoritaires bilan + CPC dans le gabarit IFRS).
+        fields = list(dict.fromkeys(fields))
+        rows = []
+        specific_filled = 0
+        for name in fields:
+            row = da._best_rows(db, company, name).get(year)
+            if row is None:
+                continue
+            mad = da.row_mad(row)
+            if mad is None or mad == 0:
+                continue
+            rows.append((name, row, mad))
+            if framework in FIELDS[name].frameworks:
+                specific_filled += 1
+        if specific_filled < 4 or len(rows) < _MIN_ROWS:
             continue
-        mad = da.row_mad(row)
-        if mad is None or mad == 0:
-            continue
-        rows.append((name, row, mad))
-        if FIELDS[name].frameworks:
-            bank_filled += 1
-    if bank_filled < 4 or len(rows) < _MIN_ROWS:
+        if best is None or specific_filled > best[0]:
+            best = (specific_filled, template_name, rows)
+    if best is None:
         return None
+    _filled, template_name, rows = best
     unit_label, divisor = da._display_unit(
         [mad for _n, _r, mad in rows])
     lines = [
@@ -334,10 +362,15 @@ def _render_bank_template(spec, company, year, db):
     lines += [
         "",
         f"Données structurées extraites du rapport annuel "
-        f"(p.{source['page']}) — gabarit banque, chiffres "
+        f"(p.{source['page']}) — "
+        f"{_TEMPLATE_LABEL[template_name]}, chiffres "
         f"recopiés de la base, sans calcul du modèle.",
     ]
     return "\n".join(lines), source
+
+
+# Compatibilité : l'ancien nom banque (tests Étape 82).
+_render_bank_template = _render_template
 
 
 def _render_from_metrics(spec, company, year, db):
@@ -381,12 +414,49 @@ def _render_from_metrics(spec, company, year, db):
     return "\n".join(lines), source
 
 
+def _is_wrong_year_statement(spec, company, report, statement, db):
+    """Étape 85 — garde anti-colonne-comparative (bug Étape 84,
+    données pas encore ré-extraites) : un état large dont les
+    lignes recopient celles de l'année précédente (≥ 3 lignes
+    exactement égales ET strictement plus de la moitié des lignes
+    comparables) est la colonne N−1 étiquetée N — on le
+    supprime, le rendu gabarit/métriques ou l'absence honnête
+    répondra. Quelques lignes naturellement constantes
+    (capital, stocks inchangés) au milieu de lignes
+    différentes ne déclenchent pas la garde."""
+    previous = (
+        db.query(Report)
+        .filter(Report.company_id == company.id,
+                Report.year == report.year - 1)
+        .first()
+    )
+    if previous is None:
+        return False
+    prev_statement = getattr(previous, spec["relation"])
+    if prev_statement is None:
+        return False
+    compared = 0
+    equal = 0
+    for attr, _label in spec["fields"]:
+        current = getattr(statement, attr)
+        before = getattr(prev_statement, attr)
+        if current in (None, 0) or before in (None, 0):
+            continue
+        compared += 1
+        if float(current) == float(before):
+            equal += 1
+    return equal >= 3 and compared > 0 and equal * 2 > compared
+
+
 def _render_report(spec: dict, company: Company, report: Report,
                    db) -> tuple[str, dict] | None:
     """Le tableau d'UN rapport, s'il est utilisable (état présent
     et au moins _MIN_ROWS lignes remplies). Rend (texte, source)."""
     statement = getattr(report, spec["relation"])
     if statement is None:
+        return None
+    if _is_wrong_year_statement(spec, company, report,
+                                statement, db):
         return None
     rows = [
         (label, getattr(statement, attr))

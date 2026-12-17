@@ -480,10 +480,60 @@ def _sane_rows(rows, metric=None):
     return sane
 
 
+# Étape 85 : grandeurs naturellement constantes d'une année
+# sur l'autre — l'égalité adjacente y est normale, la garde
+# anti-colonne-comparative ne s'y applique pas.
+_NATURALLY_CONSTANT = frozenset({"share_capital"})
+
+
+def _arbitrate_wrong_year(db, company, rows, best, metric=None):
+    """Étape 85 — garde anti-colonne-comparative adjacente
+    (bug Étape 84 : en-têtes fusionnés « 31-déc-21 31-déc-20 »
+    lus comme une seule année, la colonne 2020 servie comme
+    2021 — COSUMAR flux). Les données stockées ne sont pas
+    encore ré-extraites ; en attendant, au serving :
+
+    si la valeur choisie pour Y égale EXACTEMENT (en MAD)
+    celle de Y−1, et qu'une candidate DIFFÉRENTE existe pour
+    Y (typiquement la colonne comparative du rapport Y+1,
+    elle correctement étiquetée), la ligne égale est rétrogradée
+    au profit de la meilleure candidate différente.
+
+    Sans candidate différente, on ne touche à rien : une
+    égalité adjacente peut être vraie (capital inchangé —
+    exempté d'office —, stocks stables…). L'arbitrage
+    anti-doublon Étape 52 couvre les années non adjacentes ;
+    celle-ci couvre exactement l'adjacent, qu'elle épargnait."""
+    if metric in _NATURALLY_CONSTANT:
+        return best
+    by_year: dict[int, list] = {}
+    for row in rows:
+        by_year.setdefault(row.year, []).append(row)
+    for year in sorted(best):
+        previous = best.get(year - 1)
+        if previous is None:
+            continue
+        chosen_mad = row_mad(best[year])
+        previous_mad = row_mad(previous)
+        if chosen_mad is None or previous_mad is None:
+            continue
+        if chosen_mad == 0 or chosen_mad != previous_mad:
+            continue
+        different = [
+            r for r in by_year.get(year, [])
+            if row_mad(r) is not None and row_mad(r) != chosen_mad
+        ]
+        if different:
+            best[year] = max(
+                different, key=lambda r: _row_rank(db, r))
+    return best
+
+
 def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
     """La meilleure ligne par année pour un indicateur : le
     choix brut (_row_rank), puis l'arbitrage d'échelle de
-    l'Étape 51 et le garde anti-doublon de l'Étape 52."""
+    l'Étape 51, le garde anti-doublon de l'Étape 52 et la
+    garde anti-colonne-comparative de l'Étape 85."""
     rows = _sane_rows(_metric_rows(db, company, metric), metric)
     best: dict[int, FinancialMetric] = {}
     for row in rows:
@@ -491,7 +541,8 @@ def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:
         if current is None or _row_rank(db, row) > _row_rank(db, current):
             best[row.year] = row
     best = _arbitrate_scale(db, company, rows, best)
-    return _arbitrate_duplicates(db, company, rows, best)
+    best = _arbitrate_duplicates(db, company, rows, best)
+    return _arbitrate_wrong_year(db, company, rows, best, metric)
 
 
 def _report_year(db, row: FinancialMetric) -> int | None:
@@ -736,7 +787,7 @@ def _build(
                             f"**{field.label_fr} — {company.name} "
                             f"({wanted}) : pas de donnée "
                             f"structurée.**\n\n"
-                            f"Ce champ du gabarit banque n'a pas "
+                            f"Ce champ de gabarit n'a pas "
                             f"encore été extrait pour "
                             f"{company.name} (aucune année en "
                             f"base). Le chiffre peut exister dans "
