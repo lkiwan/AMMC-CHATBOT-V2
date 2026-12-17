@@ -966,6 +966,31 @@ _QUESTION_ONLY_ALIASES: dict[str, str] = {
     "droits d utilisation": "right_of_use_assets",
     "dettes locatives": "lease_liabilities_noncurrent",
     "resultat global": "comprehensive_income",
+    # Étape 87 : mots télégraphiques courants (test Omar :
+    # « capital cih 2025 » tombait dans le refus du modèle —
+    # « capital » seul n'était alias de question nulle part,
+    # seul « capital social » l'était). Formes de QUESTION
+    # uniquement, jamais des libellés d'extraction : dans un
+    # rapport, « capital » nu peut être une sous-ligne.
+    # Désambiguïsation : « capital » = capital social ;
+    # « fonds propres » / « capitaux propres » = equity
+    # (alias plus longs, ils gagnent dans _match_label).
+    "capital": "share_capital",
+    "dettes": "debt",
+    "dette": "debt",
+    "ventes": "revenue",
+    "benefice": "net_income",
+    "impot": "income_tax",
+    "reserves": "consolidated_reserves",
+    "amortissements": "depreciation_amortization",
+    "dotations": "depreciation_amortization",
+    "subventions": "operating_subsidies",
+    "clients": "trade_receivables",
+    "fournisseurs": "trade_payables",
+    "masse salariale": "personnel_expenses",
+    "personnel": "personnel_expenses",
+    "immobilisations corporelles": "tangible_fixed_assets",
+    "immobilisations incorporelles": "intangible_fixed_assets",
 }
 _QUESTION_ALIAS_LOOKUP: dict[str, str] = {
     **_ALL_ALIAS_LOOKUP, **_QUESTION_ONLY_ALIASES,

@@ -419,6 +419,31 @@ def _ratio_value(db, company, num_candidates, den_candidates, year,
     # ligne négative au profit d'une sœur positive.
     if num_mad is None or den_mad is None or den_mad <= 0:
         return None
+    # Étape 87 : liquidité — mêmes gardes que le BFR. Un
+    # passif circulant supérieur au total du bilan, ou des
+    # ingrédients consolidé+social mélangés, donnent un
+    # ratio propre sur des masses fausses (« bfr iam 2022 »
+    # servait −28 734 MMAD sur cette famille de lignes).
+    num_name = getattr(num, "normalized_metric_name", None)
+    den_name = getattr(den, "normalized_metric_name", None)
+    if "current_assets" in (num_name, den_name) or \
+            "current_liabilities" in (num_name, den_name):
+        declared = {
+            _scope_of(r) for r in (num, den)
+            if _scope_of(r) != "inconnu"
+        }
+        if len(declared) > 1:
+            return None
+        ca = num_mad if num_name == "current_assets" else None
+        cl = den_mad if den_name == "current_liabilities" else None
+        if num_diff:
+            # Liquidité réduite : le numérateur affiché est
+            # CA − stocks ; la masse à contrôler est le CA.
+            ca_row = da._best_rows(
+                db, company, "current_assets").get(year)
+            ca = da.row_mad(ca_row) if ca_row is not None else None
+        if not _circulant_coherent(db, company, year, ca, cl):
+            return None
     value = num_mad / den_mad
     if fmt == "bp":
         value = value * 10_000  # points de base
@@ -963,33 +988,190 @@ def _detect_bfr(question: str) -> bool:
     return "bfr" in folded.split() or "fonds de roulement" in folded
 
 
+def _scope_of(row) -> str:
+    return getattr(row, "scope", None) or "inconnu"
+
+
+def _pick_same_scope(db, company, metrics, year):
+    """{métrique: (ligne, MAD)} : toutes les composantes du
+    MÊME scope (consolidé d'abord, puis inconnu, puis
+    social), ou à défaut un mélange où seul « inconnu »
+    (hérité) côtoie un scope déclaré. Un mélange
+    consolidé+social dans une formule est refusé (Étape 87 :
+    « bfr iam 2022 » servait −28 734 MMAD sur un passif
+    circulant de 42 535 incompatible avec l'actif circulant
+    consolidé — ligne d'un autre périmètre)."""
+    candidates = {}
+    for metric in metrics:
+        rows = [
+            r for r in da._sane_rows(
+                da._metric_rows(db, company, metric), metric)
+            if r.year == year and da.row_mad(r) is not None
+        ]
+        if not rows:
+            return None
+        candidates[metric] = rows
+    for scope in ("consolide", "inconnu", "social"):
+        picked = {}
+        for metric, rows in candidates.items():
+            same = [r for r in rows if _scope_of(r) == scope]
+            if not same:
+                break
+            row = max(same, key=lambda r: da._row_rank(db, r))
+            picked[metric] = (row, da.row_mad(row))
+        if len(picked) == len(metrics):
+            return picked
+    picked = {}
+    declared = set()
+    for metric, rows in candidates.items():
+        row = max(rows, key=lambda r: da._row_rank(db, r))
+        picked[metric] = (row, da.row_mad(row))
+        if _scope_of(row) != "inconnu":
+            declared.add(_scope_of(row))
+    if len(declared) <= 1:
+        return picked
+    return None
+
+
+def _total_mad(db, company, metric, year):
+    row = da._best_rows(db, company, metric).get(year)
+    return da.row_mad(row) if row is not None else None
+
+
+def _circulant_coherent(db, company, year, ca=None, cl=None,
+                        cash=None) -> bool:
+    """Étape 87 : les masses circulantes doivent tenir dans
+    le bilan. Passif circulant > total passif ou > total
+    actif, actif circulant > total actif, trésorerie >
+    actif circulant, identité capitaux propres + passif
+    non courant + passif circulant ≠ total actif : un
+    ingrédient est mal lu (total pris pour la masse,
+    scope mélangé) — on refuse le calcul, absence honnête.
+    Tolérance 2 % (arrondis d'impression), identité 10 %."""
+    ta = _total_mad(db, company, "total_assets", year)
+    tl = _total_mad(db, company, "total_liabilities", year)
+    equity = _total_mad(db, company, "equity", year)
+    nca = _total_mad(db, company, "non_current_assets", year)
+    ncl = _total_mad(db, company, "non_current_liabilities", year)
+    if ca is not None and cash is not None and cash > ca * 1.02:
+        return False
+    if ta:
+        if ca is not None and ca > ta * 1.02:
+            return False
+        if cl is not None and cl > ta * 1.02:
+            return False
+        if ca is not None and nca:
+            if abs(ca + nca - ta) > 0.10 * abs(ta):
+                return False
+        if cl is not None and equity and ncl:
+            if abs(equity + ncl + cl - ta) > 0.10 * abs(ta):
+                return False
+        if cl is not None and equity and ta > equity:
+            # Le passif circulant tient dans le passif hors
+            # capitaux propres.
+            if cl > (ta - equity) * 1.02:
+                return False
+    if cl is not None and tl and cl > tl * 1.02:
+        return False
+    return True
+
+
+def _fmt_row(row) -> str:
+    unit = da._UNIT_LABELS.get(row.unit, row.unit or "")
+    return f"{da._fmt(row.value)} {unit}".strip()
+
+
 def _bfr_value(db, company, year):
-    """(valeur en MAD, {poste: ligne}) ou None — les trois
-    composantes de la même année, toutes d'échelle connue."""
-    parts = {}
-    mads = {}
-    for metric in _BFR_PARTS:
-        row = da._best_rows(db, company, metric).get(year)
-        if row is None:
-            return None
-        mad = da.row_mad(row)
-        if mad is None:
-            return None
-        parts[metric] = row
-        mads[metric] = mad
-    value = (mads["current_assets"] - mads["cash"]) - mads["current_liabilities"]
-    return value, parts
+    """(valeur MAD, détail, formule, lignes sources) ou None.
 
-
-def _bfr_detail(parts) -> str:
-    def one(metric):
-        row = parts[metric]
-        unit = da._UNIT_LABELS.get(row.unit, row.unit or "")
-        return f"{da._fmt(row.value)} {unit}".strip()
-    return (
-        f"({one('current_assets')} − {one('cash')}) "
-        f"− {one('current_liabilities')}"
-    )
+    Trois voies, dans l'ordre, toutes soumises à la
+    cohérence d'échelle/scope (Étape 87) :
+    1. masses imprimées (actif circulant − trésorerie)
+       − passif circulant, même scope ;
+    2. masses dérivées du bilan (actif circulant = total
+       actif − actif non courant ; passif circulant =
+       total passif − financement permanent, ou − capitaux
+       propres − passif non courant) ;
+    3. BFR d'exploitation (stocks + créances clients
+       − dettes fournisseurs) — la voie qui récupère
+       « bfr cosumar 2024 », perdu à la ré-extraction
+       Étape 85 alors que les postes clients/fournisseurs
+       du gabarit sont en base. La formule servie est
+       toujours celle réellement calculée."""
+    picked = _pick_same_scope(db, company, _BFR_PARTS, year)
+    if picked is not None:
+        ca = picked["current_assets"][1]
+        cash = picked["cash"][1]
+        cl = picked["current_liabilities"][1]
+        if _circulant_coherent(db, company, year, ca, cl, cash):
+            detail = (
+                f"({_fmt_row(picked['current_assets'][0])} − "
+                f"{_fmt_row(picked['cash'][0])}) − "
+                f"{_fmt_row(picked['current_liabilities'][0])}")
+            return ((ca - cash) - cl, detail,
+                    "(actif circulant − trésorerie) "
+                    "− passif circulant",
+                    [picked[m][0] for m in _BFR_PARTS])
+    # Voie 2 : masses dérivées.
+    ta = _pick_same_scope(
+        db, company, ("total_assets", "non_current_assets",
+                      "cash"), year)
+    if ta is not None:
+        ca = ta["total_assets"][1] - ta["non_current_assets"][1]
+        cash = ta["cash"][1]
+        cl = None
+        cl_detail = None
+        cl_rows = []
+        for metrics, label in (
+                (("total_liabilities", "permanent_financing"),
+                 "total passif − financement permanent"),
+                (("total_liabilities", "equity",
+                  "non_current_liabilities"),
+                 "total passif − capitaux propres "
+                 "− passif non courant")):
+            got = _pick_same_scope(db, company, metrics, year)
+            if got is None:
+                continue
+            cl = got["total_liabilities"][1] - sum(
+                got[m][1] for m in metrics[1:])
+            cl_detail = label
+            cl_rows = [got[m][0] for m in metrics]
+            break
+        if cl is not None and ca > 0 and cl > 0 and \
+                _circulant_coherent(db, company, year, ca, cl,
+                                    cash):
+            detail = (
+                f"actif circulant dérivé (total actif − actif "
+                f"non courant), passif circulant dérivé "
+                f"({cl_detail}), trésorerie "
+                f"{_fmt_row(ta['cash'][0])}")
+            return ((ca - cash) - cl, detail,
+                    "(actif circulant − trésorerie) "
+                    "− passif circulant (masses dérivées du "
+                    "bilan)",
+                    [ta[m][0] for m in ta] + cl_rows)
+    # Voie 3 : BFR d'exploitation.
+    for receivables in ("trade_receivables", "receivables"):
+        parts = ("inventory", receivables, "trade_payables")
+        picked = _pick_same_scope(db, company, parts, year)
+        if picked is None:
+            continue
+        ta_mad = _total_mad(db, company, "total_assets", year)
+        if ta_mad and any(
+                abs(picked[m][1]) > ta_mad * 1.02 for m in parts):
+            continue
+        value = (picked["inventory"][1]
+                 + picked[receivables][1]
+                 - picked["trade_payables"][1])
+        detail = (
+            f"{_fmt_row(picked['inventory'][0])} + "
+            f"{_fmt_row(picked[receivables][0])} − "
+            f"{_fmt_row(picked['trade_payables'][0])}")
+        return (value, detail,
+                "stocks + créances clients − dettes "
+                "fournisseurs (BFR d'exploitation)",
+                [picked[m][0] for m in parts])
+    return None
 
 
 def _bfr_absent(company, wanted, years):
@@ -1059,12 +1241,14 @@ def bfr_answer(question, company_normalized, year=None):
             )
             if company is None:
                 return None
-            row_sets = [
-                set(da._best_rows(db, company, m)) for m in _BFR_PARTS
-            ]
-            common = sorted(set.intersection(*row_sets)) if row_sets else []
-            if not common:
-                return _bfr_absent(company, wanted, [])
+            # Années candidates : toute année portant au moins
+            # une composante d'une des trois voies de calcul.
+            candidate_metrics = _BFR_PARTS + (
+                "total_assets", "inventory", "trade_payables")
+            common = sorted({
+                y for m in candidate_metrics
+                for y in da._best_rows(db, company, m)
+            })
 
             if wanted is not None:
                 got = _bfr_value(db, company, wanted)
@@ -1073,20 +1257,19 @@ def bfr_answer(question, company_normalized, year=None):
                         y for y in common if _bfr_value(db, company, y)
                     ]
                     return _bfr_absent(company, wanted, computable)
-                value, parts = got
+                value, detail, formula, rows = got
                 unit_label, divisor = da._display_unit([value])
                 sources = []
-                for m in _BFR_PARTS:
-                    s = da._source_for(db, company, parts[m])
+                for row in rows:
+                    s = da._source_for(db, company, row)
                     if s not in sources:
                         sources.append(s)
                 text = (
                     f"**BFR (besoin en fonds de roulement) — "
                     f"{company.name} ({wanted}) : "
                     f"{da._fmt(value / divisor)} {unit_label}**\n\n"
-                    f"Calcul du programme : {_bfr_detail(parts)}. "
-                    f"Formule : (actif circulant − trésorerie) "
-                    f"− passif circulant. Chiffres extraits des "
+                    f"Calcul du programme : {detail}. "
+                    f"Formule : {formula}. Chiffres extraits des "
                     f"rapports annuels — le modèle n'a rien calculé."
                 )
                 return text, sources
@@ -1104,14 +1287,14 @@ def bfr_answer(question, company_normalized, year=None):
                 got = _bfr_value(db, company, y)
                 if got is None:
                     continue
-                value, parts = got
+                value, detail, _formula, rows = got
                 unit_label, divisor = da._display_unit([value])
                 lines.append(
                     f"| {y} | {da._fmt(value / divisor)} {unit_label} "
-                    f"| {_bfr_detail(parts)} |"
+                    f"| {detail} |"
                 )
-                for m in _BFR_PARTS:
-                    s = da._source_for(db, company, parts[m])
+                for row in rows:
+                    s = da._source_for(db, company, row)
                     if s not in sources:
                         sources.append(s)
                 used += 1
@@ -1119,12 +1302,16 @@ def bfr_answer(question, company_normalized, year=None):
                 return _bfr_absent(company, None, [])
             lines += [
                 "",
-                "BFR calculé par le programme : (actif circulant "
-                "− trésorerie) − passif circulant, à partir des "
-                "chiffres extraits des rapports annuels.",
+                "BFR calculé par le programme à partir des "
+                "chiffres extraits des rapports annuels "
+                "(formule de chaque année dans le détail).",
             ]
             return "\n".join(lines), sources
         finally:
             db.close()
-    except Exception:
-        return None
+    except Exception as exc:
+        # Étape 87 : BFR reconnu + société nommée = absence
+        # honnête, jamais le LLM (avant : None silencieux).
+        print(f"[bfr] indisponible ({type(exc).__name__}: {exc})")
+        return _bfr_absent(
+            _AbsentCompany(company_normalized), wanted, [])

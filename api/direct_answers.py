@@ -798,6 +798,155 @@ def _render_all_years(
     return "\n".join(lines)
 
 
+# Étape 87 : concepts que les utilisateurs tapent en forme
+# télégraphique mais qui ne sont pas des champs de la base
+# structurée (audit des mots courants : effectif, cours,
+# actions…). Reconnus + société nommée = réponse
+# déterministe ou absence honnête qui dit pourquoi, jamais
+# le refus du modèle. Le nombre d'actions, lui, EST en base
+# (shares_outstanding, Étape 82) : on le sert.
+_CONCEPTS = (
+    (("nombre d actions", "nombre de titres", "actions en circulation"),
+     "shares"),
+    (("effectif", "effectifs", "salaries", "employes",
+      "nombre de salaries", "headcount"), "effectif"),
+    (("cours de l action", "cours boursier", "cours de bourse",
+      "prix de l action", "share price", "stock price"), "cours"),
+    (("capitalisation", "market cap"), "capitalisation"),
+    (("per", "price earning"), "per"),
+    (("rendement du dividende", "dividend yield"), "yield"),
+)
+
+
+def _concept_answer(question, company_normalized, wanted):
+    folded = _fold(question).replace("'", " ")
+    tokens = set(re.findall(r"[a-z]+", folded))
+    kind = None
+    for markers, name in _CONCEPTS:
+        for marker in markers:
+            if " " in marker:
+                if marker in folded:
+                    kind = name
+                    break
+            elif marker in tokens:
+                kind = name
+                break
+        if kind:
+            break
+    if kind is None:
+        return None
+    db = SessionLocal()
+    try:
+        company = (
+            db.query(Company)
+            .filter(Company.normalized_name == company_normalized)
+            .first()
+        )
+        if company is None:
+            from api.statement_tables import _find_company
+
+            company = _find_company(db, company_normalized)
+        if company is None:
+            return None
+        if kind == "shares":
+            from db.models import SharesOutstanding
+
+            rows = (
+                db.query(SharesOutstanding)
+                .filter_by(company_id=company.id)
+                .order_by(SharesOutstanding.year)
+                .all()
+            )
+            usable = [
+                r for r in rows
+                if r.shares_end or r.shares_weighted_avg
+            ]
+            if wanted is not None:
+                row = next(
+                    (r for r in usable if r.year == wanted), None)
+                if row is not None:
+                    count = row.shares_end or row.shares_weighted_avg
+                    nominal = (
+                        f", nominal {_fmt(row.nominal_mad)} MAD"
+                        if row.nominal_mad else "")
+                    return (
+                        f"**Nombre d'actions — {company.name} "
+                        f"({wanted}) : {_fmt(count)} actions**"
+                        f"{nominal}\n\n"
+                        f"Extrait du rapport annuel — base "
+                        f"structurée, recopié sans calcul du "
+                        f"modèle.",
+                        [],
+                    )
+                years = ", ".join(str(r.year) for r in usable)
+                return (
+                    f"**Nombre d'actions — {company.name} "
+                    f"({wanted}) : pas de donnée structurée.**"
+                    + (f"\n\nAnnées disponibles : {years}."
+                       if years else
+                       "\n\nLe nombre d'actions n'a pas encore "
+                       "été extrait pour cette société."),
+                    [],
+                )
+            if usable:
+                lines = [
+                    f"### Nombre d'actions — {company.name} "
+                    f"(toutes les années)",
+                    "", "| Année | Actions |", "| --- | --- |",
+                ]
+                lines += [
+                    f"| {r.year} | "
+                    f"{_fmt(r.shares_end or r.shares_weighted_avg)} |"
+                    for r in usable
+                ]
+                return "\n".join(lines), []
+            return (
+                f"**Nombre d'actions — {company.name} : pas de "
+                f"donnée structurée.**\n\nLe nombre d'actions "
+                f"n'a pas encore été extrait pour cette "
+                f"société.",
+                [],
+            )
+        reasons = {
+            "effectif": (
+                "L'effectif",
+                "n'est pas encore extrait en base structurée "
+                "(il figure dans la partie sociale du rapport "
+                "annuel, hors états financiers)"),
+            "cours": (
+                "Le cours de l'action",
+                "est une donnée de marché : AnnualEdge ne "
+                "couvre que les rapports annuels supervisés "
+                "par l'AMMC, pas les cotations"),
+            "capitalisation": (
+                "La capitalisation boursière",
+                "demande le cours de marché, qu'AnnualEdge "
+                "ne couvre pas (rapports annuels AMMC "
+                "uniquement)"),
+            "per": (
+                "Le PER",
+                "demande le cours de marché, qu'AnnualEdge "
+                "ne couvre pas — le BPA, lui, est calculable "
+                "(demandez « bpa »)"),
+            "yield": (
+                "Le rendement du dividende",
+                "demande le cours de marché, qu'AnnualEdge "
+                "ne couvre pas — le dividende par action, "
+                "lui, est en base (demandez « dividende »)"),
+        }
+        label, why = reasons[kind]
+        when = f" ({wanted})" if wanted is not None else ""
+        return (
+            f"**{label} — {company.name}{when} : non "
+            f"disponible dans la base structurée.**\n\n"
+            f"{label} {why}. Demandez par exemple son "
+            f"résultat net, son bilan ou son dividende.",
+            [],
+        )
+    finally:
+        db.close()
+
+
 def metric_answer(
     question: str, company_normalized: str | None, year=None,
     metric_hint: str | None = None,
@@ -816,6 +965,18 @@ def metric_answer(
 
     metric = normalize_metric_name(question)
     if metric is None:
+        # Étape 87 : concept reconnu hors champs (effectif,
+        # cours, nombre d'actions…) — avant l'indicateur
+        # hérité, c'est la demande écrite qui prime.
+        try:
+            concept = _concept_answer(
+                question, company_normalized, _wanted_year(year))
+        except Exception as exc:
+            print(f"[concept] indisponible "
+                  f"({type(exc).__name__}: {exc})")
+            concept = None
+        if concept is not None:
+            return concept
         # Étape 43 : l'indicateur hérité de la conversation
         # (« Et pour CIH ? » après une question sur le résultat
         # net) — seulement si la question n'en nomme aucun.
@@ -866,26 +1027,30 @@ def _build(
                 # (résultat net hérité, 2022) restait sans réponse
                 # alors que 2021 existe.
                 if not best:
-                    # Étape 82 : un champ du gabarit reconnu mais
-                    # sans aucune donnée = absence honnête
-                    # déterministe, jamais un refus du modèle.
+                    # Étape 87 : indicateur RECONNU + société
+                    # nommée = absence honnête déterministe,
+                    # pour TOUS les champs (avant : seuls les
+                    # champs de gabarit ; un champ commun sans
+                    # donnée — « capital cih 2025 » — rendait
+                    # None et partait dans le refus du modèle).
                     from extraction.registry import FIELDS
 
                     field = FIELDS.get(metric)
-                    if field is not None and field.frameworks:
-                        return (
-                            f"**{field.label_fr} — {company.name} "
-                            f"({wanted}) : pas de donnée "
-                            f"structurée.**\n\n"
-                            f"Ce champ de gabarit n'a pas "
-                            f"encore été extrait pour "
-                            f"{company.name} (aucune année en "
-                            f"base). Le chiffre peut exister dans "
-                            f"le rapport annuel — il n'est pas "
-                            f"encore dans la base structurée.",
-                            [],
-                        )
-                    return None
+                    label = field.label_fr if field else _label_for(
+                        metric, metric)
+                    return (
+                        f"**{label} — {company.name} "
+                        f"({wanted}) : pas de donnée "
+                        f"structurée.**\n\n"
+                        f"Cet indicateur n'a pas encore été "
+                        f"extrait pour {company.name} (aucune "
+                        f"année en base). Le chiffre peut "
+                        f"exister dans le rapport annuel — il "
+                        f"n'est pas encore dans la base "
+                        f"structurée. Demandez par exemple son "
+                        f"bilan ou son résultat net.",
+                        [],
+                    )
                 nearest = min(best, key=lambda y: (abs(y - wanted), y))
                 row = best[nearest]
                 source = _source_for(db, company, row)
@@ -898,7 +1063,17 @@ def _build(
             source = _source_for(db, company, row)
             return _render_single(company, row, source), [source]
         if not best:
-            return None
+            # Étape 87 : même contrat sans année demandée.
+            label = _label_for(metric, metric)
+            return (
+                f"**{label} — {company.name} : pas de donnée "
+                f"structurée.**\n\n"
+                f"Cet indicateur n'a pas encore été extrait "
+                f"pour {company.name} (aucune année en base). "
+                f"Demandez par exemple son bilan ou son "
+                f"résultat net.",
+                [],
+            )
         if len(best) == 1:
             row = next(iter(best.values()))
             source = _source_for(db, company, row)

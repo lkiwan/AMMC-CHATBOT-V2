@@ -143,16 +143,18 @@ class TestMetricAnswer:
         assert "(2020)" in text  # l'année servie : 2020, la plus proche
         assert "8 500" in text
 
-    def test_no_data_at_all_returns_none(self, fake_db):
-        # Aucune ligne pour cet indicateur : on s'abstient.
-        assert (
-            da.metric_answer(
-                "Quel est le résultat net de COSUMAR en 2021 ?",
-                "cosumar",
-                2021,
-            )
-            is None
+    def test_no_data_at_all_honest_absence(self, fake_db):
+        # Étape 87 : indicateur reconnu + société nommée,
+        # aucune ligne — absence honnête déterministe,
+        # jamais None (chute dans le refus du modèle,
+        # cas « capital cih 2025 »).
+        out = da.metric_answer(
+            "Quel est le résultat net de COSUMAR en 2021 ?",
+            "cosumar",
+            2021,
         )
+        assert out is not None
+        assert "pas de donnée structurée" in out[0]
 
 
 class TestComparison:

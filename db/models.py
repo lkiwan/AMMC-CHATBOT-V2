@@ -87,6 +87,14 @@ class MetricCategory(str, enum.Enum):
     # Colonne VARCHAR : aucune migration, les lignes déjà
     # en base redeviennent lisibles au déploiement.
     TEMPLATE = "template"
+    # Étape 87 : même famille que « template » ci-dessus —
+    # le vocabulaire écrit les lignes dividende avec la
+    # catégorie « dividend », absente de l'enum : lecture
+    # LookupError, avalée par la couche dividende (batterie
+    # Étape 86 : « dividende lesieur 2024 », sans événement
+    # daté, tombait dans l'absence générique d'exception
+    # alors que le total versé est en base).
+    DIVIDEND = "dividend"
     OTHER = "other"
 
 

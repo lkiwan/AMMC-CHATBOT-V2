@@ -320,6 +320,56 @@ _TEMPLATE_LABEL = {
 }
 
 
+def _coherent_bilan_rows(rows):
+    """Étape 87 : lignes de bilan incohérentes entre elles
+    supprimées plutôt que servies (batterie Étape 86 :
+    IAM 2024 financement permanent 16 743 < capitaux
+    propres 18 702, dettes de financement = 1,
+    trésorerie-passif 12 156 ; COSUMAR total passif
+    6 703,6 face à un total actif de 12 589,2). Règles
+    générales, tolérance 2 % :
+    - total passif ≠ total actif : la ligne total passif
+      (souvent les dettes seules, autre sémantique) est
+      retirée — jamais deux totaux contradictoires ;
+    - détail > total actif, ou dérisoire (< 0,01 % du
+      total, ligne mal lue) : retiré ;
+    - enfant > parent imprimé (dettes fournisseurs >
+      passif circulant…) : l'enfant est retiré ;
+    - financement permanent < capitaux propres : retiré
+      (le permanent contient les capitaux propres)."""
+    from extraction.registry import FIELDS
+
+    by_name = {name: mad for name, _r, mad in rows}
+    ta = by_name.get("total_assets")
+    drop = set()
+    if ta:
+        tl = by_name.get("total_liabilities")
+        if tl and abs(tl - ta) > 0.02 * abs(ta):
+            drop.add("total_liabilities")
+        for name, _r, mad in rows:
+            if name in ("total_assets", "total_liabilities"):
+                continue
+            if abs(mad) > abs(ta) * 1.02:
+                drop.add(name)
+            elif abs(mad) < abs(ta) * 1e-4:
+                drop.add(name)
+    parents = {
+        "current_assets", "current_liabilities",
+        "non_current_assets", "non_current_liabilities",
+        "permanent_financing", "receivables",
+    }
+    for name, _r, mad in rows:
+        parent = FIELDS[name].parent_field
+        if parent in parents and parent in by_name:
+            if abs(mad) > abs(by_name[parent]) * 1.02:
+                drop.add(name)
+    pf = by_name.get("permanent_financing")
+    equity = by_name.get("equity")
+    if pf and equity and pf < equity * 0.98:
+        drop.add("permanent_financing")
+    return [r for r in rows if r[0] not in drop]
+
+
 def _render_template(spec, company, year, db):
     """(texte, source) ou None si aucun gabarit n'est assez
     rempli pour cette année (< 4 champs spécifiques)."""
@@ -337,8 +387,32 @@ def _render_template(spec, company, year, db):
         if FIELDS[name].statement in sections
         or name in _TEMPLATE_COMMON[spec["kind"]]
     ))
-    picked = da._best_rows_many(db, company, all_fields)
-    best = None  # (champs spécifiques, nom gabarit, lignes)
+    # Étape 87 : candidates par champ ET par scope — le
+    # rendu ne mélange plus les périmètres (batterie Étape
+    # 86 : bilan IAM 2024, financement permanent social
+    # sous les capitaux propres consolidés). Un seul scope
+    # rendu : consolidé d'abord, puis inconnu (hérité),
+    # puis social étiqueté.
+    candidates: dict[str, list] = {m: [] for m in all_fields}
+    for row in da._metric_rows_many(db, company, all_fields):
+        if row.year == year:
+            candidates[row.normalized_metric_name].append(row)
+    da._report_years(
+        db, [r.report_id for rows_ in candidates.values()
+             for r in rows_])
+
+    def _pick(name, scope):
+        rows_ = [
+            r for r in da._sane_rows(candidates[name], name)
+            if (getattr(r, "scope", None) or "inconnu") == scope
+            and da.row_mad(r) not in (None, 0)
+        ]
+        if not rows_:
+            return None
+        row = max(rows_, key=lambda r: da._row_rank(db, r))
+        return row, da.row_mad(row)
+
+    best = None  # (champs spécifiques, nom gabarit, lignes, scope)
     for template_name, template in TEMPLATES.items():
         framework = _TEMPLATE_FRAMEWORK[template_name]
         fields = [
@@ -347,25 +421,31 @@ def _render_template(spec, company, year, db):
             or name in _TEMPLATE_COMMON[spec["kind"]]
         ]
         fields = list(dict.fromkeys(fields))
-        rows = []
-        specific_filled = 0
-        for name in fields:
-            row = picked.get(name, {}).get(year)
-            if row is None:
+        for scope in ("consolide", "inconnu", "social"):
+            rows = []
+            specific_filled = 0
+            for name in fields:
+                got = _pick(name, scope)
+                if got is None:
+                    continue
+                row, mad = got
+                rows.append((name, row, mad))
+                if framework in FIELDS[name].frameworks:
+                    specific_filled += 1
+            if spec["kind"] == "bilan":
+                rows = _coherent_bilan_rows(rows)
+                specific_filled = sum(
+                    1 for name, _r, _m in rows
+                    if framework in FIELDS[name].frameworks)
+            if specific_filled < 4 or len(rows) < _MIN_ROWS:
                 continue
-            mad = da.row_mad(row)
-            if mad is None or mad == 0:
-                continue
-            rows.append((name, row, mad))
-            if framework in FIELDS[name].frameworks:
-                specific_filled += 1
-        if specific_filled < 4 or len(rows) < _MIN_ROWS:
-            continue
-        if best is None or specific_filled > best[0]:
-            best = (specific_filled, template_name, rows)
+            # À remplissage égal, le scope le plus haut
+            # (consolidé) déjà rencontré gagne.
+            if best is None or specific_filled > best[0]:
+                best = (specific_filled, template_name, rows, scope)
     if best is None:
         return None
-    _filled, template_name, rows = best
+    _filled, template_name, rows, scope = best
     unit_label, divisor = da._display_unit(
         [mad for _n, _r, mad in rows])
     lines = [
@@ -379,12 +459,15 @@ def _render_template(spec, company, year, db):
             f"| {FIELDS[name].label_fr} | "
             f"{_fmt(mad / divisor)} |")
     source = da._source_for(db, company, rows[0][1])
+    scope_note = (
+        " (comptes sociaux)" if scope == "social" else "")
     lines += [
         "",
         f"Données structurées extraites du rapport annuel "
         f"(p.{source['page']}) — "
-        f"{_TEMPLATE_LABEL[template_name]}, chiffres "
-        f"recopiés de la base, sans calcul du modèle.",
+        f"{_TEMPLATE_LABEL[template_name]}{scope_note}, "
+        f"chiffres recopiés de la base, sans calcul du "
+        f"modèle.",
     ]
     return "\n".join(lines), source
 
@@ -405,7 +488,7 @@ def _render_from_metrics(spec, company, year, db):
 
     picked = da._best_rows_many(
         db, company, [name for name, _l in spec["fields"]])
-    rows = []
+    named = []
     for name, label in spec["fields"]:
         row = picked.get(name, {}).get(year)
         if row is None:
@@ -413,7 +496,23 @@ def _render_from_metrics(spec, company, year, db):
         mad = da.row_mad(row)
         if mad is None or mad == 0:
             continue
-        rows.append((label, row, mad))
+        named.append((name, row, mad))
+    if spec["kind"] == "bilan" and named:
+        # Étape 87 : un seul scope (le plus haut présent),
+        # lignes incohérentes retirées — même règle que le
+        # rendu gabarit.
+        for scope in ("consolide", "inconnu", "social"):
+            same = [
+                r for r in named
+                if (getattr(r[1], "scope", None) or "inconnu")
+                == scope
+            ]
+            if len(same) >= _MIN_ROWS:
+                named = same
+                break
+        named = _coherent_bilan_rows(named)
+    labels = dict(spec["fields"])
+    rows = [(labels[name], row, mad) for name, row, mad in named]
     if len(rows) < _MIN_ROWS:
         return None
     unit_label, divisor = da._display_unit(
@@ -506,10 +605,22 @@ def _statement_absent(spec, company, reports, wanted, db):
     # centaines de requêtes pour une absence). Table large
     # présente, ou ≥ 3 lignes métriques de l'état, en une
     # requête groupée.
-    available = {
-        r.year for r in reports
-        if getattr(r, spec["relation"]) is not None
-    }
+    # Étape 87 : une année n'est « disponible » que si son
+    # état est servable — avant, « cpc fenie brossette
+    # 2024 » répondait absence en annonçant « Années
+    # disponibles : 2024 » (table large présente mais
+    # supprimée par la garde anti-colonne-comparative).
+    available = set()
+    for r in reports:
+        statement = getattr(r, spec["relation"])
+        if statement is None:
+            continue
+        filled = sum(
+            1 for attr, _l in spec["fields"]
+            if getattr(statement, attr) not in (None, 0))
+        if filled >= _MIN_ROWS and not _is_wrong_year_statement(
+                spec, company, r, statement, db):
+            available.add(r.year)
     from sqlalchemy import func
 
     names = [name for name, _l in spec["fields"]]
