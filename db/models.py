@@ -720,6 +720,11 @@ class User(Base):
     # Daily free-message quota. `quota_date != today` => reset before use.
     daily_msgs_used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     quota_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # Étape 91 : compte sans limite quotidienne (pas admin pour
+    # autant) — posé à la main en base, jamais à l'inscription.
+    quota_unlimited: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

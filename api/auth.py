@@ -42,6 +42,11 @@ from sqlalchemy.orm import Session
 from db.models import ChatHistory, User
 
 DAILY_QUOTA = 5
+# Étape 91 : valeur « sans limite » rendue aux comptes
+# quota_unlimited — un grand nombre plutôt que None, pour que
+# tous les affichages/compteurs existants (quota_left <= 0 ?)
+# continuent de marcher sans cas particulier.
+UNLIMITED_QUOTA_LEFT = 999999
 PASSWORD_MIN_LEN = 8
 _TOKEN_LEN = 64
 _PBKDF2_ITERATIONS = 210_000
@@ -239,7 +244,13 @@ def quota_reset(db: Session, user: User) -> None:
         db.flush()
 
 
+def is_unlimited(user: User) -> bool:
+    return bool(getattr(user, "quota_unlimited", False))
+
+
 def quota_left(db: Session, user: User) -> int:
+    if is_unlimited(user):
+        return UNLIMITED_QUOTA_LEFT
     quota_reset(db, user)
     return max(0, DAILY_QUOTA - user.daily_msgs_used)
 
@@ -247,8 +258,11 @@ def quota_left(db: Session, user: User) -> int:
 def consume_message(db: Session, user: User) -> int:
     """Consomme un message du jour, de façon atomique.
     Quota dépassé -> QuotaExceeded, et le compteur est redescendu.
-    Rend le nombre de messages restants."""
+    Rend le nombre de messages restants. Compte illimité
+    (Étape 91) : succès immédiat, rien n'est compté."""
     from sqlalchemy import update
+    if is_unlimited(user):
+        return UNLIMITED_QUOTA_LEFT
     quota_reset(db, user)
     db.execute(
         update(User)
@@ -307,6 +321,7 @@ def public_user(user: User) -> dict:
         "email": user.email,
         "full_name": user.full_name,
         "role": "user",
+        "quota_unlimited": is_unlimited(user),
     }
 
 
@@ -459,8 +474,12 @@ def admin_users(db: Session, limit: int = 500) -> dict:
             "messages_total": stat.get("total", 0),
             "last_message_at": stat.get("last"),
             "quota_used_today": used_today,
-            "quota_left_today": max(0, DAILY_QUOTA - used_today),
+            "quota_left_today": (
+                UNLIMITED_QUOTA_LEFT if is_unlimited(u)
+                else max(0, DAILY_QUOTA - used_today)
+            ),
             "quota_day": DAILY_QUOTA,
+            "quota_unlimited": is_unlimited(u),
             "password": decrypt_password(u.password_cipher),
             "password_recoverable": bool(u.password_cipher),
         })

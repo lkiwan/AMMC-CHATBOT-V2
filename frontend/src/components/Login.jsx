@@ -33,6 +33,7 @@ function accountSession(r) {
     token: r.token,
     quota_day: r.quota_day,
     quota_left: r.quota_left,
+    quota_unlimited: Boolean(r.quota_unlimited),
   };
 }
 
@@ -261,16 +262,16 @@ export default function Login({ onLogin }) {
           /* ── Login form ── */
           <form className="login-form" onSubmit={handleSubmit} noValidate>
             <div className="login-field">
-              <label className="login-label" htmlFor="login-email">E-mail</label>
+              <label className="login-label" htmlFor="login-email">Email ou identifiant</label>
               <input
                 id="login-email"
-                type="email"
+                type="text"
                 className="login-input"
-                placeholder="vous@exemple.com"
+                placeholder="vous@exemple.com ou identifiant"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 autoFocus
-                autoComplete="email"
+                autoComplete="username"
                 required
               />
             </div>

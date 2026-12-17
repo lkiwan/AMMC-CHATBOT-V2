@@ -59,6 +59,7 @@ from api.ratios import bfr_answer, ratio_answer, ratio_comparison_answer
 from api.conversation import conversation_answer
 from api.glossary import definition_answer
 from api.dividends import dividend_answer, detect_dividend
+from api.human_answers import human_answer
 
 
 def _history_frame(history):
@@ -1031,6 +1032,9 @@ def _terse_unknown_company(question: str) -> str | None:
         or _detect_bfr(question)
         or detect_statement_kind(question) is not None
         or detect_dividend(question)
+        # Étape 90 : « bilan microsoft 2024 » en minuscules.
+        or any(re.search(rf"\b{w}\b", folded)
+               for w in ("bilan", "cpc", "flux"))
     )
     if not has_request:
         return None
@@ -1073,11 +1077,25 @@ def _unknown_company_answer(question: str):
     )
 
     terse = len(question.split()) <= 6 and _resolve_year(question, None) is not None
+    # Étape 90 : « Quel est le bilan de Microsoft en 2024 ? »
+    # (8 mots, aucun marqueur de demande) échappait à la porte :
+    # detect_statement_kind exige un marqueur sur les questions
+    # longues. Un mot d'état nommé, ou un nom propre inconnu
+    # avec une année, EST une demande de chiffre.
+    folded_q = _fold(question)
+    statement_word = any(
+        re.search(rf"\b{w}\b", folded_q)
+        for w in ("bilan", "cpc", "flux", "compte de produits",
+                  "compte de resultat", "etat financier")
+    )
     has_request = (
         normalize_metric_name(question) is not None
         or terse
         or detect_dividend(question)
         or detect_statement_kind(question) is not None
+        or statement_word
+        or (_named_unknown_company(question) is not None
+            and _resolve_year(question, None) is not None)
     )
     from api.company_aliases import boundary_match
 
@@ -1328,6 +1346,15 @@ def answer_stream(
     # Étape 35 : si un ÉTAT est demandé mais absent de la base
     # (table is None), on ne sert pas un chiffre simple à la
     # place — le guide honnête plus bas répondra.
+    # Étape 90 Phase 4 : intentions humaines (jugement,
+    # classement, secteur, darija, frontières) — déterministe,
+    # après le mode tableau, avant la chaîne directe.
+    human = human_answer(
+        eff_question, eff_company, eff_year,
+        named_companies=_companies_in(eff_question))
+    if human is not None:
+        yield human
+        return
     if detect_statement_kind(eff_question) is not None and table is None:
         direct = None
     else:
@@ -1429,6 +1456,16 @@ def answer_stream_tokens(
     # Réponses directes (Étape 22), comme dans answer_stream.
     # Étape 26 : les ratios d'abord, comme dans answer_stream.
     # Étapes 35/36 : comme dans answer_stream.
+    # Étape 90 Phase 4 : intentions humaines, comme dans
+    # answer_stream.
+    human = human_answer(
+        eff_question, eff_company, eff_year,
+        named_companies=_companies_in(eff_question))
+    if human is not None:
+        text, sources = human
+        yield (text, None)
+        yield ("", sources)
+        return
     if detect_statement_kind(eff_question) is not None and table is None:
         direct = None
     else:

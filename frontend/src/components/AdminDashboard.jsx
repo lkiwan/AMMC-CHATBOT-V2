@@ -594,7 +594,7 @@ function AccountsPage() {
                       <td className="adash-cell-muted">{formatWhen(urow.created_at)}</td>
                       <td className="adash-num">{num(urow.messages_total)}</td>
                       <td>
-                        <QuotaBar used={urow.quota_used_today} total={u?.quota_day} left={urow.quota_left_today} />
+                        <QuotaBar used={urow.quota_used_today} total={u?.quota_day} left={urow.quota_left_today} unlimited={urow.quota_unlimited} />
                       </td>
                       <td className="adash-cell-muted">{formatWhen(urow.last_message_at)}</td>
                       <td>
@@ -701,7 +701,8 @@ function AccountsPage() {
   );
 }
 
-function QuotaBar({ used, total, left }) {
+function QuotaBar({ used, total, left, unlimited }) {
+  if (unlimited) return <div className="adash-quota"><span>Illimité</span></div>;
   const pct = total > 0 ? Math.round((used / total) * 100) : 0;
   const done = used >= total;
   return (

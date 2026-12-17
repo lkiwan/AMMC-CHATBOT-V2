@@ -398,12 +398,13 @@ def signup(req: SignupRequest, request: Request):
     try:
         with get_db() as db:
             user = auth.signup(db, req.full_name, req.email, req.password)
-            left = auth.DAILY_QUOTA
+            left = auth.quota_left(db, user)
             result = {
                 "user": auth.public_user(user),
                 "token": user.token,
                 "quota_day": auth.DAILY_QUOTA,
                 "quota_left": left,
+                "quota_unlimited": auth.is_unlimited(user),
             }
     except auth.AuthError as exc:
         tracking = {"email": req.email, "ok": False, "reason": exc.message[:200]}
@@ -434,6 +435,7 @@ def login(req: LoginRequest, request: Request):
                 "token": user.token,
                 "quota_day": auth.DAILY_QUOTA,
                 "quota_left": left,
+                "quota_unlimited": auth.is_unlimited(user),
             }
     except auth.AuthError as exc:
         try:
@@ -466,6 +468,7 @@ def auth_me(request: Request):
             "token": user.token,
             "quota_day": auth.DAILY_QUOTA,
             "quota_left": left,
+            "quota_unlimited": auth.is_unlimited(user),
         }
     return result
 

@@ -719,7 +719,7 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
             }
             }
             if (isUser) {
-              setUserQuota((q) => (q ? { ...q, quota_left: Math.max(0, q.quota_left - 1) } : q));
+              setUserQuota((q) => (q && !q.quota_unlimited ? { ...q, quota_left: Math.max(0, q.quota_left - 1) } : q));
             }
             if (isDemo) {
               // Étape 73 : le compteur démo avance seulement
@@ -1169,7 +1169,9 @@ export default function ChatPanel({ company, companyName, year, sector, onOpenSo
           </div>
           {isUser && userQuota && (
             <p className="chat-hint demo-hint">
-              Compte · {userQuota.quota_left}/{userQuota.quota_day} messages restants aujourd'hui · reset à minuit
+              {userQuota.quota_unlimited
+                ? "Compte · messages illimités"
+                : `Compte · ${userQuota.quota_left}/${userQuota.quota_day} messages restants aujourd'hui · reset à minuit`}
             </p>
           )}
           {isDemo && (
