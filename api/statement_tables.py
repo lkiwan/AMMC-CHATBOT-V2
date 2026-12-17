@@ -367,6 +367,14 @@ def _coherent_bilan_rows(rows):
     equity = by_name.get("equity")
     if pf and equity and pf < equity * 0.98:
         drop.add("permanent_financing")
+    # Étape 94 : capitaux propres négatifs dérisoires
+    # devant le total de l'actif (< 2 %) = ligne de
+    # variation prise pour le stock (ATW −317 840 KMAD) —
+    # retirés du bilan affiché. Négatifs cohérents en
+    # magnitude (société en difficulté) : gardés.
+    if ta and ta > 0 and equity is not None and equity < 0 \
+            and abs(equity) < 0.02 * ta:
+        drop.add("equity")
     return [r for r in rows if r[0] not in drop]
 
 
@@ -409,6 +417,16 @@ def _render_template(spec, company, year, db):
         ]
         if not rows_:
             return None
+        # Étape 94 : à scope égal, des capitaux propres
+        # positifs battent une ligne négative (variation des
+        # capitaux propres prise pour le stock) — même
+        # règle que l'arbitrage des chiffres simples.
+        if name == "equity":
+            positives = [
+                r for r in rows_ if r.value and float(r.value) > 0
+            ]
+            if positives:
+                rows_ = positives
         row = max(rows_, key=lambda r: da._row_rank(db, r))
         return row, da.row_mad(row)
 
@@ -588,6 +606,15 @@ def _render_report(spec: dict, company: Company, report: Report,
     from extraction.registry import NEVER_NEGATIVE
     _wide_alias = {"cost_of_revenue": "cost_of_sales",
                    "minority_interests_bs": "minority_interests"}
+    _ta = getattr(statement, "total_assets", None)
+    _equity = getattr(statement, "equity", None)
+    # Étape 94 : même cohérence capitaux propres que le
+    # rendu gabarit — négatifs dérisoires (< 2 % du total
+    # de l'actif) retirés, négatifs cohérents gardés.
+    _equity_suspect = (
+        _ta is not None and float(_ta) > 0
+        and _equity is not None and float(_equity) < 0
+        and abs(float(_equity)) < 0.02 * float(_ta))
     rows = [
         (label, getattr(statement, attr))
         for attr, label in spec["fields"]
@@ -599,6 +626,7 @@ def _render_report(spec: dict, company: Company, report: Report,
             float(getattr(statement, attr)) < 0
             and _wide_alias.get(attr, attr) in NEVER_NEGATIVE
         )
+        and not (attr == "equity" and _equity_suspect)
     ]
     if len(rows) < _MIN_ROWS:
         return None

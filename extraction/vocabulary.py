@@ -1152,6 +1152,241 @@ _SINGULARS: tuple[tuple[str, str], ...] = (
 )
 
 
+# ── Étape 94 : sémantique des libellés (cause racine des
+# signes impossibles) ───────────────────────────────────────
+# L'audit Étape 93 a compté 682 lignes négatives interdites
+# en base (immobilisations corporelles 83, dette 70,
+# trésorerie 64, incorporelles 64, crédits clientèle 41,
+# produits non courants 41, produits financiers 38, stocks
+# 37, provisions bancaires 33…). Le serving les bloque,
+# mais la cause est à l'EXTRACTION : un libellé de MOUVEMENT
+# (variation, augmentation, remboursement, dotation…)
+# tombait sur l'alias du POSTE de bilan qu'il contient —
+# « Variation des stocks » devenait le stock, « Amortissements
+# des immobilisations corporelles » (imprimé en négatif dans
+# le détail du bilan) devenait les immobilisations, « Charges
+# non courantes » lues dans une colonne charges devenaient
+# les produits non courants. Un alias contenu ne suffit pas :
+# le libellé entier dit si c'est un stock, un flux, une
+# charge ou un produit. Les gardes ci-dessous tranchent
+# APRÈS l'appariement, sur le libellé plié complet.
+
+# Champs de FLUX : un libellé de variation/flux y est chez
+# lui (variation de trésorerie, variation des stocks de
+# produits du CPC PCG, variation de valeur des écarts
+# d'acquisition…).
+FLOW_FIELDS = frozenset({
+    "operating_cash_flow", "investing_cash_flow",
+    "financing_cash_flow", "free_cash_flow",
+    "net_change_in_cash", "caf", "capex", "dividends",
+    "inventory_variation_products", "goodwill_value_change",
+})
+
+# Postes d'ACTIF (stocks) : une ligne d'amortissement,
+# dépréciation, perte de valeur ou valeur BRUTE n'est pas
+# le poste NET du bilan.
+ASSET_STOCK_FIELDS = frozenset({
+    "total_assets", "current_assets", "non_current_assets",
+    "cash", "cash_central_banks", "receivables",
+    "trade_receivables", "inventory", "marketable_securities",
+    "other_current_assets", "tangible_fixed_assets",
+    "intangible_fixed_assets", "goodwill",
+    "right_of_use_assets", "investment_property",
+    "equity_method_investments", "financial_fixed_assets",
+    "non_value_fixed_assets", "conversion_differences_assets",
+    "deferred_tax_assets", "current_tax_assets",
+    "accruals_other_assets", "held_for_sale_assets",
+    "financial_assets_fvtpl", "financial_assets_fvtpl_trading",
+    "financial_assets_fvtpl_option", "financial_assets_fvoci",
+    "financial_assets_amortized_cost", "interbank_loans",
+    "customer_loans", "hedging_derivatives_assets",
+    "other_noncurrent_financial_assets",
+})
+
+# Postes de bilan (actif + passif + capitaux propres) : un
+# libellé de mouvement (remboursement, émission, acquisition,
+# cession, mouvement…) n'y est jamais le stock de clôture.
+BALANCE_STOCK_FIELDS = frozenset(
+    name for name, stmt in _STATEMENT_MAP.items()
+    if stmt == "balance_sheet"
+) | {"minority_interests"}
+
+# Champs PRODUITS : un libellé « charges… » n'y entre jamais
+# (et inversement pour les champs charges ci-dessous). Les
+# soldes NETS (résultat financier, autres produits et
+# charges…) ne sont dans aucune des deux listes : leur
+# libellé porte légitimement les deux mots.
+INCOME_FIELDS = frozenset({
+    "revenue", "net_banking_income", "interest_income",
+    "fee_income", "other_activity_income",
+    "operating_revenue_total", "financial_income",
+    "noncurrent_income", "other_operating_income",
+    "operating_subsidies", "operating_reversals",
+    "sales_merchandise", "sales_goods_services",
+    "capitalized_production", "production_exercise",
+})
+EXPENSE_FIELDS = TEMPLATE_EXPENSE_FIELDS
+
+# Stocks de provisions : dotations/reprises/utilisations
+# sont des FLUX de l'exercice, pas le stock au bilan.
+PROVISION_STOCK_FIELDS = frozenset({
+    "bank_provisions", "provisions_noncurrent",
+    "provisions_current",
+})
+
+# « Écart » légitime au bilan (pas un mouvement) : écarts
+# d'acquisition (goodwill), de conversion, de réévaluation.
+_ECART_LEGITIMATE = (
+    "ecart d acquisition", "ecarts d acquisition",
+    "ecart de conversion", "ecarts de conversion",
+    "ecart de reevaluation", "ecarts de reevaluation",
+    "ecart d evaluation", "ecarts d evaluation",
+)
+
+_AUG_DIM_RE = re.compile(
+    r"^(?:augmentation|diminution)s?\b"
+    r"|\b(?:augmentation|diminution)s? (?:nette? )?"
+    r"(?:de|des|du|d)\b"
+    r"|\b(?:increase|decrease) (?:in|of)\b"
+)
+
+# Mouvements de financement/investissement : le libellé
+# contient le poste (« remboursements d'emprunts » contient
+# « emprunts ») mais dit un flux, pas le stock.
+_FLOW_VERB_TOKENS = frozenset({
+    "remboursement", "remboursements", "emission", "emissions",
+    "souscription", "souscriptions", "tirage", "tirages",
+    "acquisition", "acquisitions", "cession", "cessions",
+    "encaissement", "encaissements", "decaissement",
+    "decaissements", "mouvement", "mouvements",
+})
+
+
+def _label_semantics_guard(folded: str, found: str | None,
+                           allowed=None,
+                           is_delta: bool = False) -> str | None:
+    """Étape 94 — le libellé entier contre le champ apparié.
+
+    Rend le champ (éventuellement remappé : une variation de
+    trésorerie est la variation nette, pas le stock), ou
+    None si le libellé dit autre chose que le champ :
+    mouvement vs stock, amortissement/dépréciation/brut vs
+    poste net, charges vs produits, dotation/reprise vs
+    stock de provisions, affectation vs capitaux propres."""
+    if found is None:
+        return None
+    tokens = folded.split()
+    token_set = set(tokens)
+
+    # 1. Mouvement vs stock. « Variation des stocks »,
+    # « Diminution des dépôts », « Écart de trésorerie »,
+    # « Δ créances » : des flux. Seuls les champs de flux
+    # les acceptent ; une variation DE TRÉSORERIE est
+    # remappée sur son vrai champ (cas OCP : −8,1 milliards
+    # stockés en trésorerie, c'était la variation).
+    is_movement = (
+        is_delta
+        or "variation" in token_set
+        or "variations" in token_set
+        or "delta" in token_set
+        or bool(_AUG_DIM_RE.search(folded))
+        or (
+            folded.startswith(("ecart ", "ecarts "))
+            and not folded.startswith(_ECART_LEGITIMATE)
+        )
+        or " ecart de variation" in folded
+    )
+    if is_movement and found not in FLOW_FIELDS:
+        # Remappage trésorerie seulement pour une vraie
+        # variation/augmentation/diminution — un « écart de
+        # trésorerie » peut être un écart au budget.
+        if found == "cash" and "tresorerie" in folded and (
+                "variation" in token_set
+                or "variations" in token_set
+                or _AUG_DIM_RE.search(folded)) and (
+                allowed is None
+                or "net_change_in_cash" in allowed):
+            return "net_change_in_cash"
+        return None
+    # Un libellé de flux (« flux de… », « remboursements
+    # d'emprunts », « mouvements des capitaux propres »)
+    # n'est pas le poste de bilan qu'il contient.
+    if "flux" in token_set and found not in FLOW_FIELDS:
+        return None
+    if token_set & _FLOW_VERB_TOKENS \
+            and found in BALANCE_STOCK_FIELDS \
+            and not folded.startswith(_ECART_LEGITIMATE):
+        # « Écarts d'acquisition » porte le mot acquisition
+        # mais c'est le goodwill, un stock du bilan.
+        return None
+
+    # 2. Contra-actif et brut vs net. « Amortissements des
+    # immobilisations corporelles », « Dépréciations des
+    # stocks », « Pertes de valeur sur crédits »,
+    # « Immobilisations corporelles brutes » : imprimés en
+    # négatif ou en brut dans le détail/annexe, ce ne sont
+    # pas les postes nets du bilan (83 + 64 lignes de
+    # l'audit pour les seules immobilisations).
+    if found in ASSET_STOCK_FIELDS and (
+            token_set & {"amortissement", "amortissements",
+                         "depreciation", "depreciations",
+                         "brut", "brute", "brutes", "bruts",
+                         "cumule", "cumules", "cumulee",
+                         "cumulees"}
+            or "pertes de valeur" in folded
+            or "perte de valeur" in folded):
+        return None
+
+    # 3. Charges vs produits, dans les deux sens. Une ligne
+    # « charges… » ne remplit jamais un champ produits
+    # (produits non courants/financiers négatifs de l'audit)
+    # et une ligne « produits… » jamais un champ charges.
+    if token_set & {"charge", "charges"} \
+            and found in INCOME_FIELDS \
+            and not folded.startswith(
+                ("reprises", "reprise ", "transferts")):
+        # « Reprises d'exploitation, transferts de charges »
+        # est un PRODUIT du CPC PCG malgré le mot charges.
+        return None
+    # « Produits vendus/finis/en cours » sont des BIENS, pas
+    # des produits du CPC (« coût des produits vendus » est
+    # une charge légitime, Étape 86).
+    if re.search(
+            r"\bproduits?\b(?!\s+(?:vendus|finis|en cours|semi"
+            r"|fabriques|transformes))", folded) \
+            and found in EXPENSE_FIELDS:
+        return None
+    if "expense" in token_set and found.endswith("_income"):
+        return None
+    if "expenses" in token_set and found.endswith("_income"):
+        return None
+    if "income" in token_set and found in EXPENSE_FIELDS:
+        return None
+
+    # 4. Provisions : dotations, reprises et utilisations
+    # sont les flux de l'exercice ; le stock au bilan
+    # s'appelle « provisions pour risques et charges »,
+    # sans verbe de flux (33 lignes bank_provisions).
+    if found in PROVISION_STOCK_FIELDS and token_set & {
+            "dotation", "dotations", "reprise", "reprises",
+            "utilisation", "utilisations"}:
+        return None
+
+    # 5. Capitaux propres : l'affectation/distribution du
+    # résultat et le solde d'ouverture ne sont pas le stock
+    # de clôture (ATW −317 840 KMAD, BCP −2 933 800 KMAD :
+    # des lignes de l'état de variation des capitaux
+    # propres prises pour les capitaux propres).
+    if found in ("equity", "share_capital") and (
+            token_set & {"affectation", "distribution",
+                         "ouverture"}
+            or "solde initial" in folded
+            or "1er janvier" in folded
+            or "au 1 janvier" in folded):
+        return None
+    return found
+
+
 def _match_label(folded: str, lookup: dict | None = None) -> str | None:
     """Le cœur de la reconnaissance : correspondance exacte, sinon
     l'alias contenu le plus long (le plus précis gagne). Les alias
@@ -1373,9 +1608,15 @@ def normalize_metric_name(raw_label: str, allowed=None) -> str | None:
     # l'alias « tresorerie » de cash — et la question
     # « trésorerie » servait alors le flux d'exploitation
     # (2 073,2) au lieu de la position (1 152,0).
-    if found == "cash" and "flux" in folded:
-        return None
-    return found
+    # Étape 94 : cette garde se généralise à toute la
+    # sémantique du libellé (mouvement vs stock,
+    # amortissement/brut vs net, charges vs produits,
+    # dotations vs stock de provisions — voir
+    # _label_semantics_guard). Le « Δ » des annexes est lu
+    # sur le libellé brut : le pliage l'effacerait.
+    return _label_semantics_guard(
+        folded, found, allowed=allowed,
+        is_delta=("Δ" in raw_label or "δ" in raw_label))
 
 
 def normalize_metric_name_fuzzy(question: str) -> str | None:

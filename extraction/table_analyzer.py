@@ -35,8 +35,10 @@ from typing import Optional
 
 from .normalizer import detect_unit, parse_value_with_unit, ParsedValue
 from .vocabulary import (
-    TEMPLATE_EXPENSE_FIELDS, _fold, detect_statement_type,
-    normalize_metric_name, classify_metric,
+    ASSET_STOCK_FIELDS, EXPENSE_FIELDS, FLOW_FIELDS,
+    INCOME_FIELDS, TEMPLATE_EXPENSE_FIELDS, _fold,
+    detect_statement_type, normalize_metric_name,
+    classify_metric,
 )
 
 # Étape 82 : lignes [dont] « Part du Groupe / des
@@ -237,6 +239,38 @@ def analyze_table(
     if not year_cells:
         return TableAnalysisResult(statement_type=None, unit=None, multiplier=1.0)
 
+    # Étape 94 : une colonne de MOUVEMENT n'est pas une
+    # colonne d'année, même si son en-tête porte des années
+    # (« Variation 2024/2023 », « Augmentations 2024 »,
+    # « Écart 2024-2023 », « % variation »). Avant, ses
+    # années entraient dans la liaison et le tableau entier
+    # était rejeté (comptes d'années incompatibles) ou, pire,
+    # la colonne variation était lue comme l'année courante
+    # — une des sources des 682 négatifs interdits de
+    # l'audit Étape 93. L'en-tête de la colonne, c'est la
+    # cellule d'années ET celle juste au-dessus (en-têtes
+    # sur deux lignes).
+    _above_row = (
+        [_clean_cell(c) for c in rows[header_row_idx - 1]]
+        if header_row_idx > 0 else [])
+
+    def _col_head(col: int) -> str:
+        head = _fold(_clean_cell(rows[header_row_idx][col])) \
+            if col < len(rows[header_row_idx]) else ""
+        if col < len(_above_row):
+            head += " " + _fold(_above_row[col])
+        return head
+
+    _MOVEMENT_HEAD = ("variation", "evolution", "ecart",
+                      "augmentation", "diminution", "%")
+    year_cells = [
+        (col, years) for col, years in year_cells
+        if not any(kw in _col_head(col) for kw in _MOVEMENT_HEAD)
+    ]
+    if not year_cells:
+        return TableAnalysisResult(
+            statement_type=None, unit=None, multiplier=1.0)
+
     # Étape 77 : tableau de période (T4, trimestre, semestre)
     # — ses « années » sont des trimestres, pas l'exercice.
     header_text = " ".join(
@@ -282,6 +316,24 @@ def analyze_table(
         return [_clean_cell(r[col]) for r in base_rows
                 if col < len(r) and _clean_cell(r[col])]
 
+    # Étape 94 : les colonnes qui ne sont pas des stocks
+    # d'année — variation/écart (toujours), et, quand elles
+    # ne portent pas d'année propre, brut / amortissements /
+    # dépréciations / cumulés / augmentations / diminutions /
+    # dotations / reprises / mouvements / flux. Le bilan PCG
+    # imprime « Brut | Amort. & Prov. | Net 2024 | Net
+    # 2023 » : sans cette exclusion, les colonnes brut et
+    # amortissements à gauche des années faisaient rejeter
+    # le tableau entier, et quand le décalage d'alignement
+    # les liait à une année, la colonne amortissements
+    # (négative) devenait le poste net — 83 immobilisations
+    # corporelles négatives à l'audit Étape 93.
+    _year_head_cols = {col for col, _ys in year_cells}
+    _NON_STOCK_HEAD = (
+        "augmentation", "diminution", "amort", "depreciation",
+        "brut", "cumule", "dotation", "reprise", "mouvement",
+        "flux",
+    )
     value_cols: list[int] = []
     for col in range(label_col + 1, max(len(r) for r in rows)):
         cells = _column_cells(col)
@@ -292,7 +344,10 @@ def analyze_table(
             _fold(header_cells[col]) if col < len(header_cells) else ""
         ) + " " + (
             _fold(above_cells[col]) if col < len(above_cells) else "")
-        if "%" in head or "variation" in head or "evolution" in head:
+        if any(kw in head for kw in _MOVEMENT_HEAD):
+            continue
+        if col not in _year_head_cols and any(
+                kw in head for kw in _NON_STOCK_HEAD):
             continue
         if all(c.endswith("%") for c in numeric):
             continue
@@ -453,6 +508,31 @@ def analyze_table(
 
         for col_i, year in year_cols.items():
             if col_i >= len(row):
+                continue
+            # Étape 94 : la sémantique de la COLONNE tranche
+            # aussi. Une colonne « Charges » ne remplit pas
+            # un champ produits (et inversement) — le CPC à
+            # colonnes Produits/Charges stockait les charges
+            # non courantes en produits non courants négatifs.
+            # Une colonne amortissements/dépréciations/brut/
+            # cumulés liée à une année ne remplit pas le
+            # poste net. Une colonne mouvement ne remplit
+            # pas un stock.
+            head = _col_head(col_i)
+            head_tokens = set(head.split())
+            if any(kw in head for kw in _MOVEMENT_HEAD) \
+                    and norm_name not in FLOW_FIELDS:
+                continue
+            if norm_name in ASSET_STOCK_FIELDS and any(
+                    kw in head for kw in (
+                        "amort", "depreciation", "cumule",
+                        "brut")):
+                continue
+            if head_tokens & {"charge", "charges"} \
+                    and norm_name in INCOME_FIELDS:
+                continue
+            if head_tokens & {"produit", "produits"} \
+                    and norm_name in EXPENSE_FIELDS:
                 continue
             raw_val = _clean_cell(row[col_i])
             if not raw_val:

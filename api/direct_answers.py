@@ -593,6 +593,82 @@ def _arbitrate_wrong_year(db, company, rows, best, metric=None):
     return best
 
 
+# Étape 94 : sous ce rapport au total de l'actif, des
+# capitaux propres négatifs sont suspects — une ligne de
+# l'état de variation des capitaux propres prise pour le
+# stock (audit Étape 93 : ATW −317 840 KMAD en 2023, soit
+# ~0,05 % de son bilan ; BCP −2 933 800 KMAD ; CIH
+# −258 250 KMAD). Des capitaux propres négatifs VRAIS
+# (société en difficulté : Maghreb Steel, Med Paper…)
+# pèsent une fraction visible du bilan — ils restent
+# servis, c'est une information.
+_EQUITY_SUSPECT_FRACTION = 0.02
+
+
+def _total_assets_mad(db, company, year, scope=None):
+    """Total de l'actif MAD de l'année, même périmètre que
+    la ligne jugée quand il est déclaré (ou « inconnu »
+    hérité) — un bilan social ne juge pas des capitaux
+    propres consolidés. Caché dans la session."""
+    cache = db.info.setdefault("equity_ta", {})
+    key = (company.id, year, scope or "inconnu")
+    if key in cache:
+        return cache[key]
+    rows = _metric_rows(db, company, "total_assets")
+    if scope and scope != "inconnu":
+        rows = [
+            r for r in rows
+            if (getattr(r, "scope", None) or "inconnu")
+            in (scope, "inconnu")
+        ]
+    row = _best_from_rows(db, company, "total_assets",
+                          rows).get(year)
+    mad = row_mad(row) if row is not None else None
+    cache[key] = mad
+    return mad
+
+
+def _arbitrate_equity(db, company, rows, best):
+    """Étape 94 — cohérence des capitaux propres négatifs.
+
+    Le champ est signé (Étape 93 : une société en difficulté
+    peut avoir des capitaux propres négatifs vrais), donc
+    _sane_rows ne peut pas trancher. Deux règles :
+    - une candidate POSITIVE du même périmètre et de la
+      même année bat la négative choisie (la ligne de
+      variation ne bat pas le stock du bilan) ;
+    - sinon, négative dérisoire devant le total de l'actif
+      du même périmètre (< 2 %) = suspecte, l'année est
+      retirée (absence honnête) plutôt que servie fausse.
+      Négative cohérente en magnitude, ou total de l'actif
+      inconnu : servie telle quelle."""
+    by_year: dict[int, list] = {}
+    for row in rows:
+        by_year.setdefault(row.year, []).append(row)
+    for year, chosen in list(best.items()):
+        if not chosen.value or float(chosen.value) >= 0:
+            continue
+        scope = getattr(chosen, "scope", None) or "inconnu"
+        positives = [
+            r for r in by_year.get(year, [])
+            if r.value and float(r.value) > 0
+            and (getattr(r, "scope", None) or "inconnu")
+            in (scope, "inconnu")
+        ]
+        if positives:
+            best[year] = max(
+                positives, key=lambda r: _row_rank(db, r))
+            continue
+        equity_mad = row_mad(chosen)
+        if equity_mad is None:
+            continue  # échelle inconnue : déjà signalée au rendu
+        ta = _total_assets_mad(db, company, year, scope)
+        if ta and ta > 0 and abs(equity_mad) \
+                < _EQUITY_SUSPECT_FRACTION * ta:
+            del best[year]
+    return best
+
+
 def _best_from_rows(db, company, metric, rows):
     rows = _sane_rows(rows, metric)
     _report_years(db, [r.report_id for r in rows])
@@ -603,7 +679,10 @@ def _best_from_rows(db, company, metric, rows):
             best[row.year] = row
     best = _arbitrate_scale(db, company, rows, best)
     best = _arbitrate_duplicates(db, company, rows, best)
-    return _arbitrate_wrong_year(db, company, rows, best, metric)
+    best = _arbitrate_wrong_year(db, company, rows, best, metric)
+    if metric == "equity":
+        best = _arbitrate_equity(db, company, rows, best)
+    return best
 
 
 def _best_rows(db, company: Company, metric: str) -> dict[int, FinancialMetric]:

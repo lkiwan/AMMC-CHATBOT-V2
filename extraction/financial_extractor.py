@@ -47,7 +47,10 @@ from .dividends_shares import (
     extract_dividends_from_text, extract_shares_from_text,
 )
 from .identities import IdentityReport, check_identities, check_signs
-from .registry import BANK_TEMPLATE, IFRS_IND_TEMPLATE, PCG_TEMPLATE
+from .registry import (
+    BANK_TEMPLATE, IFRS_IND_TEMPLATE, NEVER_NEGATIVE,
+    PCG_TEMPLATE,
+)
 from .table_analyzer import MetricCell, analyze_table, remap_dont_line
 from .validator import (
     validate_balance_sheet, validate_income_statement,
@@ -1265,6 +1268,24 @@ class FinancialExtractor:
         money = ("MAD", "KMAD", "MMAD", "BMMAD")
 
         def _wins(m: ExtractedMetric, existing: ExtractedMetric) -> bool:
+            # Étape 94 : un signe impossible ne gagne jamais
+            # l'arbitrage. Avant, une ligne négative interdite
+            # lue en annexe à confiance 1,00 écrasait le vrai
+            # poste positif du bilan, puis partait en
+            # quarantaine de signe (Étape 93) — les deux
+            # lectures étaient perdues. Même règle pour les
+            # capitaux propres à scope égal : la ligne de
+            # variation négative ne bat pas le stock positif
+            # du bilan (le stock négatif vrai, sans concurrent
+            # positif, survit et sera jugé au serving contre
+            # le total de l'actif).
+            if m.value is not None and existing.value is not None:
+                if m.normalized_name in NEVER_NEGATIVE or \
+                        m.normalized_name == "equity":
+                    m_neg = float(m.value) < 0
+                    e_neg = float(existing.value) < 0
+                    if m_neg != e_neg:
+                        return e_neg
             if bool(m.value) != bool(existing.value):
                 return bool(m.value)
             # Étape 77 : le périmètre consolidé bat le social,
