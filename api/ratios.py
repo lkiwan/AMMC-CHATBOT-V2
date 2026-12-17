@@ -1038,6 +1038,30 @@ def _total_mad(db, company, metric, year):
     return da.row_mad(row) if row is not None else None
 
 
+def _detail_sum(db, company, year, names):
+    """(somme MAD, {nom: MAD}) des lignes de détail du
+    gabarit présentes et positives pour l'année."""
+    found = {}
+    for name in names:
+        mad = _total_mad(db, company, name, year)
+        if mad is not None and mad > 0:
+            found[name] = mad
+    return sum(found.values()), found
+
+
+# Lignes de détail (gabarits PCG/IFRS, Étape 85) qui
+# composent les masses circulantes. « receivables » n'est
+# compté que si « trade_receivables » est absent (sinon
+# double compte clients).
+_CL_DETAIL = ("trade_payables", "customer_advances",
+              "other_current_liabilities", "provisions_current",
+              "current_financial_debt", "lease_liabilities_current",
+              "cash_overdrafts")
+_CA_DETAIL = ("inventory", "trade_receivables",
+              "other_current_assets", "marketable_securities",
+              "cash")
+
+
 def _circulant_coherent(db, company, year, ca=None, cl=None,
                         cash=None) -> bool:
     """Étape 87 : les masses circulantes doivent tenir dans
@@ -1047,7 +1071,23 @@ def _circulant_coherent(db, company, year, ca=None, cl=None,
     non courant + passif circulant ≠ total actif : un
     ingrédient est mal lu (total pris pour la masse,
     scope mélangé) — on refuse le calcul, absence honnête.
-    Tolérance 2 % (arrondis d'impression), identité 10 %."""
+    Tolérance 2 % (arrondis d'impression), identité 10 %.
+
+    Étape 88 : « bfr iam 2022 » servait encore −28 734
+    MMAD — passif circulant 42 535, même scope que
+    l'actif circulant, sous le total actif (~70k) et sous
+    le passif hors capitaux propres, identité non
+    vérifiable (passif non courant absent/mal lu) : toutes
+    les gardes Étape 87 passaient. Deux contrôles ajoutés :
+    (1) la masse imprimée contre la somme de ses lignes
+    de détail du gabarit (fournisseurs + avances + autres
+    dettes courantes + dettes financières courantes…) —
+    masse ≫ détail ou détail > masse = ligne mal lue ;
+    (2) signaux d'échelle du passif circulant (supérieur
+    au chiffre d'affaires, > 55 % du total bilan,
+    > 2,5× l'actif circulant) : deux signaux sans
+    corroboration par le détail = refus. Un seul signal
+    ne refuse jamais (avances clients du BTP, négoce)."""
     ta = _total_mad(db, company, "total_assets", year)
     tl = _total_mad(db, company, "total_liabilities", year)
     equity = _total_mad(db, company, "equity", year)
@@ -1073,6 +1113,41 @@ def _circulant_coherent(db, company, year, ca=None, cl=None,
                 return False
     if cl is not None and tl and cl > tl * 1.02:
         return False
+    # Étape 88 (1) : masse contre somme de ses détails.
+    cl_detail = 0.0
+    if cl is not None and cl > 0:
+        cl_detail, found = _detail_sum(db, company, year,
+                                       _CL_DETAIL)
+        if len(found) >= 2 and "trade_payables" in found:
+            if cl > 2.2 * cl_detail or cl_detail > cl * 1.02:
+                return False
+    if ca is not None and ca > 0:
+        ca_detail, found = _detail_sum(db, company, year,
+                                       _CA_DETAIL)
+        if "trade_receivables" not in found:
+            extra = _total_mad(db, company, "receivables", year)
+            if extra is not None and extra > 0:
+                found["receivables"] = extra
+                ca_detail += extra
+        if len(found) >= 2 and ("inventory" in found or
+                                "trade_receivables" in found or
+                                "receivables" in found):
+            if ca > 2.2 * ca_detail or ca_detail > ca * 1.02:
+                return False
+    # Étape 88 (2) : signaux d'échelle du passif circulant.
+    if cl is not None and cl > 0:
+        revenue = _total_mad(db, company, "revenue", year)
+        signals = 0
+        if revenue and cl > revenue:
+            signals += 1
+        if ta and cl > 0.55 * ta:
+            signals += 1
+        if ca and cl > 2.5 * ca:
+            signals += 1
+        # Le détail corrobore la masse : pas de refus.
+        corroborated = cl_detail >= 0.5 * cl
+        if signals >= 2 and not corroborated:
+            return False
     return True
 
 
