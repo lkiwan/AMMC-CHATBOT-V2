@@ -648,6 +648,10 @@ _COMPARISON_MARKERS = (
     "chkoun 7sen", "chkoun kbar", "qui est meilleur",
     "laquelle est meilleure", "lequel est meilleur",
     " vs ", " versus ", "wla", "ou bien",
+    # Étape 92 : le verbe nu — « compare cosumar et managem
+    # 2024 » partait au modèle (batterie conversations).
+    "compare", "comparer", "comparaison", "compares",
+    "comparez", "comparons",
 )
 
 
@@ -680,8 +684,40 @@ def _comparison_card(db, question, wanted, named):
         events = _dividend_events(db, comp)
         data.append((comp, act_label, activity, net, equity,
                      events))
-    common = set(data[0][3]) & set(data[1][3])
-    if wanted is not None and wanted in common:
+    # Étape 92 : « Compare le bilan de X et de Y en 2024 » —
+    # comparaison de bilans ligne à ligne (sole refus réel de
+    # la batterie Étape 90), pas la carte par défaut.
+    bilan = " bilan " in folded or " balance sheet " in folded
+    bilan_rows = []
+    if bilan:
+        bilan_fields = (
+            ("Total de l'actif", ("total_assets",)),
+            ("Capitaux propres", ("equity",)),
+            ("Dettes de financement", ("financing_debt", "debt")),
+            ("Trésorerie", ("cash",)),
+            ("Stocks", ("inventory", "inventories")),
+            ("Créances clients", ("trade_receivables",)),
+            ("Dettes fournisseurs", ("trade_payables",)),
+            ("Actif circulant", ("current_assets",)),
+            ("Passif circulant", ("current_liabilities",)),
+        )
+        per_comp = []
+        for comp in comps:
+            series = {}
+            for label, metrics in bilan_fields:
+                _m, values = _first_values(db, comp, metrics)
+                series[label] = values
+            per_comp.append(series)
+        bilan_rows = (bilan_fields, per_comp)
+        common = (set(per_comp[0]["Total de l'actif"])
+                  & set(per_comp[1]["Total de l'actif"]))
+        if not common:
+            common = set(data[0][3]) & set(data[1][3])
+    else:
+        common = set(data[0][3]) & set(data[1][3])
+    if wanted is not None and (wanted in common or (
+            bilan and any(wanted in s["Total de l'actif"]
+                          for s in bilan_rows[1]))):
         year = wanted
         year_note = f"année demandée : {year}"
     elif common:
@@ -697,12 +733,48 @@ def _comparison_card(db, question, wanted, named):
             f"2024 ».",
             [],
         )
+    title = (f"Comparaison du bilan {year} — {comps[0].name} "
+             f"vs {comps[1].name}" if bilan else
+             f"{comps[0].name} vs {comps[1].name}")
     lines = [
-        f"### {comps[0].name} vs {comps[1].name} ({year_note})",
+        f"### {title} ({year_note})",
         "",
         f"| Indicateur | {comps[0].name} | {comps[1].name} |",
         "| --- | --- | --- |",
     ]
+    if bilan:
+        bilan_fields, per_comp = bilan_rows
+        shown = 0
+        for label, _metrics in bilan_fields:
+            values = [per_comp[i][label].get(year)
+                      for i in (0, 1)]
+            if all(v is None for v in values):
+                continue
+            shown += 1
+            lines.append(
+                f"| {label} | {_fmt_mad(values[0])} "
+                f"| {_fmt_mad(values[1])} |")
+        if not shown:
+            return (
+                f"**Comparaison du bilan {year} — "
+                f"{comps[0].name} / {comps[1].name} : pas de "
+                f"donnée structurée.**\n\nAucune ligne de bilan "
+                f"n'a encore été extraite pour ces sociétés en "
+                f"{year}. Demandez le bilan de chacune, par "
+                f"exemple « bilan {comps[0].name.lower()} "
+                f"{year} ».",
+                [],
+            )
+        lines += [
+            "",
+            "Lignes de bilan issues de la base structurée "
+            "(rapports annuels AMMC) — « — » = ligne non "
+            "extraite pour cette société cette année-là, pas "
+            "un zéro.",
+            "",
+            _DISCLAIMER,
+        ]
+        return "\n".join(lines), []
     act_names = {
         "net_banking_income": "Produit net bancaire",
         "revenue": "Chiffre d'affaires",
@@ -1123,6 +1195,31 @@ def _activity_boundary(db, question, company_normalized):
 
 # ── Le point d'entrée ────────────────────────────────────────
 
+def frame_trigger(question: str, named_count: int = 0) -> str | None:
+    """Étape 92 : le CADRE humain d'une question — comparaison,
+    classement ou jugement — à réinjecter dans un suivi nu
+    (« et 2023 ? » après un classement, « et managem ? » après
+    « wach cosumar mzyana ? »). Rend la question d'origine :
+    ses marqueurs (et ses sociétés, pour une comparaison)
+    suffisent à relancer la même intention, la société et
+    l'année effectives venant du suivi. None si la question
+    n'est aucune de ces trois intentions. L'ordre compte : un
+    classement de dividende est un classement, pas un
+    dividende simple ; un jugement nommant un indicateur
+    reste un jugement."""
+    folded = " " + _fold(question) + " "
+    if named_count >= 2 and _has(folded, *_COMPARISON_MARKERS):
+        return question.strip()
+    if _has(folded, *_RANKING_MARKERS) and any(
+            w in folded
+            for words, _label, _metrics, _fmt in _RANKING_FIELDS
+            for w in words):
+        return question.strip()
+    if _has(folded, *_JUDGMENT_MARKERS):
+        return question.strip()
+    return None
+
+
 def human_answer(question: str, company_normalized: str | None = None,
                  year=None, named_companies=None):
     """Rend (texte, sources) ou None (le chat continue).
@@ -1202,7 +1299,7 @@ def human_answer(question: str, company_normalized: str | None = None,
         print(f"[réponses humaines] indisponible "
               f"({type(exc).__name__}: {exc})")
         if _has(folded, *_JUDGMENT_MARKERS, *_RANKING_MARKERS,
-                *_SECTOR_QUESTION_MARKERS):
+                *_SECTOR_QUESTION_MARKERS, *_COMPARISON_MARKERS):
             return (
                 "**Non disponible dans la base structurée pour "
                 "le moment.**\n\nLa réponse n'a pas pu être "

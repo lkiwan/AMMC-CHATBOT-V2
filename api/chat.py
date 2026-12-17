@@ -59,7 +59,7 @@ from api.ratios import bfr_answer, ratio_answer, ratio_comparison_answer
 from api.conversation import conversation_answer
 from api.glossary import definition_answer
 from api.dividends import dividend_answer, detect_dividend
-from api.human_answers import human_answer
+from api.human_answers import frame_trigger, human_answer
 
 
 def _history_frame(history):
@@ -85,6 +85,18 @@ def _history_frame(history):
                 and item.get("content")):
             continue
         content = item["content"]
+        # Étape 92 : le cadre humain d'abord — un classement
+        # de dividende n'est pas un dividende simple, un
+        # jugement n'est pas un indicateur, une comparaison
+        # porte ses deux sociétés. Sans cela, « et en 2023 ? »
+        # après « qui paie le plus de dividende ? » devenait
+        # le dividende d'une seule société (CASH PLUS, lu
+        # dans le mot « plus »), et « et managem ? » après
+        # « wach cosumar mzyana ? » une demande de précision.
+        human_frame = frame_trigger(
+            content, named_count=len(_companies_in(content)))
+        if human_frame is not None:
+            return human_frame
         spec = detect_statement_kind(content)
         if spec is not None:
             return {"bilan": "bilan", "cpc": "cpc",
@@ -125,6 +137,11 @@ def _followup_question(question: str, history) -> str:
         or _detect_ratio(question) is not None
         or _detect_bfr(question)
         or normalize_metric_name(question) is not None
+        # Étape 92 : une intention humaine complète (« wach
+        # managem mzyana ? ») ne reprend pas l'ancien cadre.
+        or frame_trigger(
+            question,
+            named_count=len(_companies_in(question))) is not None
     ):
         return question
     if (
@@ -157,15 +174,72 @@ def _is_followup(question: str, history) -> bool:
     prev_company, _prev_year, prev_metric = _history_context(history)
     # Étape 80 : le cadre peut être un état, un ratio, un BFR
     # ou un dividende, pas seulement un indicateur simple.
-    if not prev_company or not (prev_metric or _history_frame(history)):
+    # Étape 92 : il peut aussi être humain (jugement,
+    # classement, comparaison) et survivre à une réponse
+    # frontière — « rn microsoft 2024 » puis « et cosumar ? »
+    # reprend rn + 2024 même si la société d'origine est hors
+    # périmètre (prev_company None). Un classement n'a pas de
+    # société d'origine non plus.
+    frame = _history_frame(history)
+    if not (prev_metric or frame):
         return False
     if _resolve_year(question, None) is not None:
         return True
     if _resolve_company(question, None) is not None:
         return True
+    # Étape 92 : l'indicateur seul (« bfr ? », « roe »,
+    # « bilan ») est un emplacement à changer quand la
+    # conversation porte une société ou un cadre — avant, le
+    # BFR n'étant pas un indicateur du vocabulaire, « bfr ? »
+    # après « rn cosumar 2024 » recevait la définition de
+    # l'abréviation au lieu du BFR de COSUMAR 2024.
+    from api.ratios import _detect_bfr, _detect_ratio
     from extraction.vocabulary import normalize_metric_name_fuzzy as normalize_metric_name
 
-    return normalize_metric_name(question) is not None
+    if not (prev_company or frame):
+        return False
+    return (
+        normalize_metric_name(question) is not None
+        or _detect_bfr(question)
+        or _detect_ratio(question) is not None
+        or detect_statement_kind(question) is not None
+        or detect_dividend(question)
+        or frame_trigger(
+            question,
+            named_count=len(_companies_in(question))) is not None
+    )
+
+
+def _glossary_reply(question: str, history=None):
+    """Étape 92 : le glossaire ne répond que sans contexte de
+    société, ou sur marqueur de définition explicite (« c'est
+    quoi le BFR ? » reste une définition même après « rn
+    cosumar 2024 » ; « bfr ? » seul, avec COSUMAR 2024 en
+    contexte, est le BFR de COSUMAR — la couche conversation
+    et les ratios s'en chargent, pas une définition)."""
+    folded = _fold(question)
+    explicit = any(marker in folded for marker in (
+        "c'est quoi", "c est quoi", "que signifie", "signifie",
+        "definition", "veut dire", "qu'est ce", "qu est ce",
+        "what is", "what does", "meaning of", "define",
+    ))
+    prev_company, _y, _m = _history_context(history)
+    if prev_company and not explicit:
+        return None
+    return definition_answer(
+        question,
+        company_named=_resolve_company(question, None) is not None)
+
+
+def _is_comparison_question(question: str) -> bool:
+    """Étape 92 : deux sociétés nommées + intention de
+    comparaison — la carte déterministe répond, le mode
+    tableau d'une seule société ne doit pas la voler
+    (« Compare le bilan de MANAGEM et de COSUMAR en 2024 »)."""
+    return frame_trigger(
+        question,
+        named_count=len(_companies_in(question))) is not None \
+        and len(_companies_in(question)) >= 2
 
 
 def _conversation_reply(question: str, history=None) -> str | None:
@@ -389,6 +463,24 @@ def _build_company_index(meta_map: dict | None = None) -> dict[str, str]:
     return {a: next(iter(ns)) for a, ns in candidates.items() if len(ns) == 1}
 
 
+def _company_tokens(question: str) -> list[str]:
+    """Les mots de la question qui peuvent nommer une société.
+    Étape 92 : « plus » et « cash » seuls sont des mots
+    communs (« qui paie le plus de dividende ? » partait chez
+    CASH PLUS, « cash » veut dire trésorerie) — ils ne nomment
+    CASH PLUS qu'accolés, « cash plus »."""
+    tokens = re.findall(r'\b\w+\b', _fold(question))
+    kept = []
+    for i, token in enumerate(tokens):
+        if token == "plus" and (i == 0 or tokens[i - 1] != "cash"):
+            continue
+        if token == "cash" and (
+                i + 1 >= len(tokens) or tokens[i + 1] != "plus"):
+            continue
+        kept.append(token)
+    return kept
+
+
 def _resolve_company(question: str, company: str | None) -> str | None:
     """La société NOMMÉE dans la question gagne sur la sélection
     de la barre latérale ; la sélection ne sert que si la question
@@ -397,8 +489,7 @@ def _resolve_company(question: str, company: str | None) -> str | None:
     global _COMPANY_INDEX
     if _COMPANY_INDEX is None:
         _COMPANY_INDEX = _build_company_index()
-    folded = _fold(question)
-    for token in re.findall(r'\b\w+\b', folded):
+    for token in _company_tokens(question):
         if token in _COMPANY_INDEX:
             return _COMPANY_INDEX[token]
     return company
@@ -486,10 +577,9 @@ def _companies_in(question: str) -> set[str]:
     global _COMPANY_INDEX
     if _COMPANY_INDEX is None:
         _COMPANY_INDEX = _build_company_index()
-    folded = _fold(question)
     return {
         _COMPANY_INDEX[token]
-        for token in re.findall(r'\b\w+\b', folded)
+        for token in _company_tokens(question)
         if token in _COMPANY_INDEX
     }
 
@@ -1311,9 +1401,7 @@ def answer_stream(
     # Étape 80 : les définitions (« c'est quoi le BFR ? »)
     # viennent du glossaire, jamais de la recherche — une
     # définition ne dépend d'aucun rapport (batterie : 0/4).
-    glossary = definition_answer(
-        question,
-        company_named=_resolve_company(question, None) is not None)
+    glossary = _glossary_reply(question, history)
     if glossary is not None:
         yield glossary
         return
@@ -1332,7 +1420,10 @@ def answer_stream(
     # reprend le cadre de la dernière question (état, ratio,
     # dividende…) — voir _followup_question.
     eff_question = _followup_question(question, history)
-    table = statement_answer(eff_question, eff_company, eff_year)
+    # Étape 92 : une comparaison de deux sociétés ne passe
+    # pas par le tableau d'une seule.
+    table = None if _is_comparison_question(eff_question) else \
+        statement_answer(eff_question, eff_company, eff_year)
     if table is not None:
         yield table
         return
@@ -1425,9 +1516,7 @@ def answer_stream_tokens(
         return
 
     # Étape 80 : glossaire, comme dans answer_stream.
-    glossary = definition_answer(
-        question,
-        company_named=_resolve_company(question, None) is not None)
+    glossary = _glossary_reply(question, history)
     if glossary is not None:
         text, sources = glossary
         yield (text, None)
@@ -1446,7 +1535,10 @@ def answer_stream_tokens(
         return
     # Étape 80 : cadre de suivi, comme dans answer_stream.
     eff_question = _followup_question(question, history)
-    table = statement_answer(eff_question, eff_company, eff_year)
+    # Étape 92 : une comparaison de deux sociétés ne passe
+    # pas par le tableau d'une seule.
+    table = None if _is_comparison_question(eff_question) else \
+        statement_answer(eff_question, eff_company, eff_year)
     if table is not None:
         text, sources = table
         yield (text, None)
